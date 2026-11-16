@@ -10,6 +10,7 @@ import CaptureScreen from "./records/CaptureScreen.jsx";
 import RemoveAccountPanel from "./records/RemoveAccountPanel.jsx";
 import ConflictReviewScreen from "./conflicts/ConflictReviewScreen.jsx";
 import AdminScreen from "./admin/AdminScreen.jsx";
+import DashboardScreen from "./dashboard/DashboardScreen.jsx";
 import { DATABASE_OUTDATED_EVENT } from "./db/index.js";
 import { refreshForms } from "./sync/formSync.js";
 
@@ -107,6 +108,10 @@ const CAN_REVIEW_CONFLICTS = new Set(["supervisor", "admin"]);
 // enforced by /api/admin against the token and the database on every request.
 const CAN_ADMINISTER = new Set(["admin"]);
 
+// And for the dashboard and CSV export, enforced by /api/dashboard and
+// /api/export the same way.
+const CAN_SEE_DASHBOARD = new Set(["supervisor", "admin"]);
+
 function SignedIn({ user, mode, online, onSignOut, onRemove, busy }) {
   return (
     <div>
@@ -125,6 +130,8 @@ function SignedIn({ user, mode, online, onSignOut, onRemove, busy }) {
       </button>
 
       <CaptureScreen />
+
+      {CAN_SEE_DASHBOARD.has(user.role) && <DashboardScreen online={online} />}
 
       {CAN_REVIEW_CONFLICTS.has(user.role) && <ConflictReviewScreen />}
 

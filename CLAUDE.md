@@ -18,6 +18,8 @@ No code in `client/src` may assume the internet exists. If a feature breaks when
 
 Two surfaces are the deliberate exception, online-only by design and saying so on screen: conflict resolution (`client/src/conflicts`, `/api/conflicts`) and admin (`client/src/admin`, `/api/admin`). Both are privileged decisions that two offline devices would make in an order nobody chose. Neither is on the path a field worker uses to capture or sync, and neither may become one.
 
+Supervisor reporting is online-only too, for a gentler reason: the dashboard and CSV export (`client/src/dashboard`, `/api/dashboard`, `/api/export`) decide nothing and write nothing, and a count cached on a phone would look current when it is not. Supervisors and admins only, with `requireLiveRole`. Their times are ISO 8601 in `APP_TIMEZONE` (default Asia/Kolkata), not the sync API's DATETIME text, because nothing reads them back as a cursor and "today" for visits due is that zone's today.
+
 ## Who sees which records: area-based sharing
 
 - **Field workers share records within their area** (a village or ward). A field worker pulls, sees, edits and deletes every record in their own area, plus any record with **no** area that they captured themselves.
@@ -85,6 +87,13 @@ Conflicts
 - A conflicted row cannot be edited or deleted on the device — allowing it re-queues the row against its stale base and restarts the conflict loop.
   Mitigation: resolving the conflict makes the row editable again so the worker can delete it; a resolution itself deletes only when the losing push was a deletion (`submitted_deleted`).
 - A worker who dismisses a resolution notice loses the only view they have of the earlier version; it survives in `record_conflicts`, readable by supervisors, not by them.
+
+Reporting
+- A CSV export holds one pooled connection (of ten) and a read snapshot for the whole download, so a slow or stalled client keeps both until its socket closes. A few simultaneous exports could starve sync of connections.
+- An export builds each page of 500 rows in memory before writing it. Payloads may be up to 256 KB, so the worst case is about 128 MB for one page; typical payloads make it well under 1 MB.
+- The dashboard's "last change" for a worker is the latest `updated_at` among records whose last accepted change was theirs. `records` keeps no history, so a change someone else has since overwritten no longer counts: the value can be older than their real last change, never newer.
+- "Households" on the dashboard counts every live record of every form type.
+- A downloaded CSV is the organisation's household data in a file the app no longer controls. The server logs who exported which form and how many rows, nothing more.
 
 ## Working style
 

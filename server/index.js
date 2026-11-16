@@ -6,6 +6,8 @@ import syncRoutes from "./routes/sync.js";
 import conflictRoutes from "./routes/conflicts.js";
 import adminRoutes from "./routes/admin.js";
 import formRoutes from "./routes/forms.js";
+import dashboardRoutes from "./routes/dashboard.js";
+import exportRoutes from "./routes/export.js";
 
 // Last-resort visibility. `node --watch` clears the terminal when it restarts
 // a crashed process, so without these a fatal error can scroll away before it
@@ -82,6 +84,10 @@ app.use("/api/conflicts", conflictRoutes);
 // Users and areas. Admin-only and online-only, like /api/conflicts; the router
 // applies its own role check to every path under it (see routes/admin.js).
 app.use("/api/admin", adminRoutes);
+// Supervisor reporting: the dashboard and the CSV export. Online-only and
+// read-only; supervisors and admins, re-checked in the database per request.
+app.use("/api/dashboard", dashboardRoutes);
+app.use("/api/export", exportRoutes);
 
 // 404 handler — anything not matched above
 app.use((req, res) => {

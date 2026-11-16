@@ -56,8 +56,20 @@ async function parseBody(response) {
   }
 }
 
+// A file download reads the whole body inside the request's time limit, so it
+// gets longer than a JSON call. Still bounded, for the same dead-uplink reason.
+export const DOWNLOAD_TIMEOUT_MS = 120_000;
+
 // One HTTP round trip: no auth logic, just turns every failure into a typed error.
-async function send(path, { method = "GET", body, accessToken } = {}) {
+//
+// responseType "json" (the default) resolves to the parsed body. "blob"
+// resolves to { blob, headers } for a file download: the body read as bytes,
+// untouched, and the headers so the caller can find the file name. Errors are
+// read as JSON either way, because the server answers every refusal in JSON.
+async function send(
+  path,
+  { method = "GET", body, accessToken, responseType = "json", timeoutMs = REQUEST_TIMEOUT_MS } = {}
+) {
   // Relative /api paths only: the Vite dev proxy and production Nginx both route
   // on that prefix, and an absolute URL would bypass them.
   if (!path.startsWith("/api/")) {
@@ -74,7 +86,7 @@ async function send(path, { method = "GET", body, accessToken } = {}) {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (error) {
     // fetch() rejects with a TypeError when no connection could be made, and with
@@ -89,6 +101,18 @@ async function send(path, { method = "GET", body, accessToken } = {}) {
 
   if (UPSTREAM_UNREACHABLE_STATUSES.has(response.status)) {
     throw new NetworkError(`Server unreachable (HTTP ${response.status})`);
+  }
+
+  if (responseType === "blob" && response.ok) {
+    try {
+      return { blob: await response.blob(), headers: response.headers };
+    } catch (error) {
+      // The headers arrived and the body did not finish: the connection
+      // dropped, the time limit fired, or the server ended the stream early
+      // because it failed partway (routes/export.js does that on purpose).
+      // A partial file must never be handed on as if it were the whole one.
+      throw new NetworkError("The download did not finish", { cause: error });
+    }
   }
 
   const data = await parseBody(response);
@@ -184,15 +208,20 @@ function refreshAccessToken(startedWith) {
  * Pass `auth: false` for endpoints that must not carry or refresh a token (login,
  * refresh, logout). For those a 401 means "credentials rejected", not "token
  * expired".
+ *
+ * Pass `responseType: "blob"` (and usually `timeoutMs: DOWNLOAD_TIMEOUT_MS`) for
+ * a file download; see send(). A plain <a href> cannot do this job: it cannot
+ * carry the Authorization header, and it would not refresh an expired token.
  */
-export async function apiFetch(path, { method, body, auth = true } = {}) {
-  if (!auth) return send(path, { method, body });
+export async function apiFetch(path, { method, body, auth = true, responseType, timeoutMs } = {}) {
+  const options = { method, body, responseType, timeoutMs };
+  if (!auth) return send(path, options);
 
   const row = await getAuthRow();
   if (!row?.sessionActive || !row.accessToken) throw new NotAuthenticatedError();
 
   try {
-    return await send(path, { method, body, accessToken: row.accessToken });
+    return await send(path, { ...options, accessToken: row.accessToken });
   } catch (error) {
     if (!(error instanceof ApiError && error.status === 401)) throw error;
 
@@ -202,6 +231,6 @@ export async function apiFetch(path, { method, body, auth = true } = {}) {
     // The row this request was sent with. If authCache holds anything else by
     // the time the refresh lock is free, another tab got there first.
     const accessToken = await refreshAccessToken(row);
-    return send(path, { method, body, accessToken });
+    return send(path, { ...options, accessToken });
   }
 }

@@ -17,6 +17,9 @@ import {
   moveField,
   newEditorField,
   publishedKeyTypes,
+  removeField,
+  replaceField,
+  setFollowUp,
   suggestKey,
   toDefinitionBody,
   toEditor,
@@ -57,9 +60,10 @@ const local = {
 const NO_ERRORS = { form: [], byUid: {} };
 
 /** A field's rules in a few words, for the read-only list of a version. */
-function describeRules(field) {
+function describeRules(field, isFollowUp) {
   const parts = [FIELD_TYPE_LABELS[field.type] ?? field.type];
   if (field.required) parts.push("required");
+  if (isFollowUp) parts.push("follow-up date (Visits due)");
   if (field.type === "number") {
     if (field.integer) parts.push("whole number");
     if (field.min !== undefined && field.max !== undefined) parts.push(`${field.min} to ${field.max}`);
@@ -80,14 +84,28 @@ function VersionFields({ definition }) {
       {definition.fields.map((field) => (
         <li key={field.key}>
           {field.label} <span style={local.code}>({field.key})</span>{" "}
-          <span style={styles.muted}>— {describeRules(field)}</span>
+          <span style={styles.muted}>
+            — {describeRules(field, field.key === definition.followUpField)}
+          </span>
         </li>
       ))}
     </ol>
   );
 }
 
-function FieldCard({ field, index, count, keyTypes, problems, busy, onChange, onMove, onRemove }) {
+function FieldCard({
+  field,
+  index,
+  count,
+  keyTypes,
+  problems,
+  busy,
+  isFollowUp,
+  onChange,
+  onFollowUp,
+  onMove,
+  onRemove,
+}) {
   const set = (patch) => onChange({ ...field, ...patch });
   const earlier = keyTypes.get(field.key.trim());
   // A key typed by hand that an earlier version used: it may only come back
@@ -211,6 +229,26 @@ function FieldCard({ field, index, count, keyTypes, problems, busy, onChange, on
             onChange={(event) => set({ options: event.target.value })}
           />
         </label>
+      )}
+
+      {field.type === "date" && (
+        <div style={{ ...local.inline, marginTop: "0.5rem" }}>
+          <label>
+            <input
+              type="checkbox"
+              checked={isFollowUp}
+              onChange={(event) => onFollowUp(event.target.checked)}
+            />{" "}
+            Follow-up date — workers see records listed by this date under Visits due
+          </label>
+        </div>
+      )}
+
+      {field.type === "location" && (
+        <p style={styles.muted}>
+          The worker presses Capture location and the phone&apos;s GPS answers. Works
+          offline; needs the app to be opened over https.
+        </p>
       )}
 
       {field.type === "text" && (
@@ -341,9 +379,11 @@ function DraftEditor({
             keyTypes={keyTypes}
             problems={errors.byUid[field.uid]}
             busy={busy}
-            onChange={(next) => setFields(editor.fields.map((f) => (f.uid === field.uid ? next : f)))}
+            isFollowUp={editor.followUpUid === field.uid}
+            onChange={(next) => onChange(replaceField(editor, next))}
+            onFollowUp={(chosen) => onChange(setFollowUp(editor, field.uid, chosen))}
             onMove={(delta) => setFields(moveField(editor.fields, index, delta))}
-            onRemove={() => setFields(editor.fields.filter((f) => f.uid !== field.uid))}
+            onRemove={() => onChange(removeField(editor, field.uid))}
           />
         ))}
       </ol>

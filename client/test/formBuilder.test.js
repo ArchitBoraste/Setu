@@ -1,10 +1,14 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  FIELD_TYPE_LABELS,
   fileServerErrors,
   moveField,
   newEditorField,
   publishedKeyTypes,
+  removeField,
+  replaceField,
+  setFollowUp,
   suggestKey,
   toDefinitionBody,
   toDefinitionField,
@@ -96,6 +100,75 @@ describe("the editor and what is sent", () => {
     const preview = toPreviewDefinition({ title: "T", fields: [a, b] });
     assert.deepEqual(preview.fields.map((f) => f.key), [a.uid, b.uid]);
     assert.equal(preview.fields[1].label, "(no label yet)");
+  });
+});
+
+describe("the location type in the builder", () => {
+  test("is offered, and sends nothing beyond the common properties", () => {
+    assert.equal(FIELD_TYPE_LABELS.location, "Location (GPS)");
+    const field = { ...newEditorField(), key: "where", label: "Visit location", type: "location", required: true, maxLength: "5" };
+    assert.deepEqual(toDefinitionField(field), {
+      key: "where",
+      label: "Visit location",
+      type: "location",
+      required: true,
+    });
+  });
+});
+
+describe("the follow-up date in the builder", () => {
+  const NEXT = { key: "nextVisitDate", label: "Next visit date", type: "date", required: false };
+  const draft = (followUpField) => ({
+    ...DRAFT,
+    fields: [...HOUSEHOLD_SURVEY_V1.fields, NEXT],
+    followUpField,
+  });
+  const cardOf = (editor, key) => editor.fields.find((field) => field.key === key);
+
+  test("a draft's follow-up date is held as its card, and sent as that card's key", () => {
+    const editor = toEditor(draft("nextVisitDate"), new Map());
+    assert.equal(editor.followUpUid, cardOf(editor, "nextVisitDate").uid);
+    assert.equal(toDefinitionBody(editor).followUpField, "nextVisitDate");
+  });
+
+  test("a draft without one sends null", () => {
+    const editor = toEditor(draft(null), new Map());
+    assert.equal(editor.followUpUid, null);
+    assert.equal(toDefinitionBody(editor).followUpField, null);
+  });
+
+  test("it follows its card while the card's key is still being edited", () => {
+    const editor = toEditor(draft("nextVisitDate"), new Map());
+    const card = cardOf(editor, "nextVisitDate");
+    const renamed = replaceField(editor, { ...card, key: " followUpOn " });
+    assert.equal(toDefinitionBody(renamed).followUpField, "followUpOn");
+  });
+
+  test("ticking another date moves it; unticking clears it; unticking another card changes nothing", () => {
+    const editor = toEditor(draft("nextVisitDate"), new Map());
+    const visit = cardOf(editor, "visitDate");
+    const next = cardOf(editor, "nextVisitDate");
+    const moved = setFollowUp(editor, visit.uid, true);
+    assert.equal(toDefinitionBody(moved).followUpField, "visitDate");
+    assert.equal(setFollowUp(moved, next.uid, false), moved);
+    assert.equal(setFollowUp(moved, visit.uid, false).followUpUid, null);
+  });
+
+  test("retyping the follow-up card away from a date clears it; retyping another card does not", () => {
+    const editor = toEditor(draft("nextVisitDate"), new Map());
+    const next = cardOf(editor, "nextVisitDate");
+    assert.equal(replaceField(editor, { ...next, type: "text" }).followUpUid, null);
+    assert.equal(replaceField(editor, { ...next, label: "Come back on" }).followUpUid, next.uid);
+    const notes = cardOf(editor, "notes");
+    assert.equal(replaceField(editor, { ...notes, type: "date" }).followUpUid, next.uid);
+  });
+
+  test("removing the follow-up card clears it; removing another card does not", () => {
+    const editor = toEditor(draft("nextVisitDate"), new Map());
+    assert.equal(removeField(editor, cardOf(editor, "nextVisitDate").uid).followUpUid, null);
+    const without = removeField(editor, cardOf(editor, "notes").uid);
+    assert.equal(toDefinitionBody(without).followUpField, "nextVisitDate");
+    assert.equal(without.fields.length, editor.fields.length - 1);
   });
 });
 

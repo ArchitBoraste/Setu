@@ -5,16 +5,24 @@
 // — it refuses a household visit that should have been kept, or keeps one that
 // the next reader cannot interpret — so every rule is tested with literals.
 //
-// A DEFINITION is { title, fields }, where each field is
+// A DEFINITION is { title, fields, followUpField }, where each field is
 //
 //   { key, label, type, required, ...type-specific }
 //
-//   text    maxLength (optional, at most MAX_STRING_LENGTH), multiline (a
-//           display hint: a textarea instead of a one-line input)
-//   number  min, max (optional), integer (optional)
-//   date    nothing more; the answer is a calendar date "YYYY-MM-DD"
-//   select  options: the strings a worker chooses between; the answer is one
-//   yesno   nothing more; the answer is true or false
+//   text      maxLength (optional, at most MAX_STRING_LENGTH), multiline (a
+//             display hint: a textarea instead of a one-line input)
+//   number    min, max (optional), integer (optional)
+//   date      nothing more; the answer is a calendar date "YYYY-MM-DD"
+//   select    options: the strings a worker chooses between; the answer is one
+//   yesno     nothing more; the answer is true or false
+//   location  nothing more; the answer is { lat, lng, accuracyM, capturedAt }
+//             from the phone's GPS — see checkLocation below
+//
+// followUpField is the key of ONE date field whose answer is when the
+// household should next be visited, or null. Phones list records by it
+// ("Visits due"); the server only checks that it names a date field of the
+// same version. A single key rather than a flag on each field, so "at most one"
+// is a fact of the shape instead of a rule someone has to remember to check.
 //
 // An unanswered field is null, or absent, for every type. "Nobody answered"
 // and "answered zero / no" are different facts about a household.
@@ -35,7 +43,7 @@
 
 import { Buffer } from "node:buffer";
 
-export const FIELD_TYPES = Object.freeze(["text", "number", "date", "select", "yesno"]);
+export const FIELD_TYPES = Object.freeze(["text", "number", "date", "select", "yesno", "location"]);
 
 // ---------------------------------------------------------------------------
 // Limits. The byte limits are the ones push has always enforced; they moved
@@ -65,6 +73,18 @@ export const FORM_TYPE_RE = /^[a-z0-9_]{1,64}$/;
 // "__proto__" and friends out.
 export const FIELD_KEY_RE = /^[a-z][A-Za-z0-9_]{0,63}$/;
 
+// A location answer has exactly these properties. client/src/forms/location.js
+// holds the same list and bounds, and a client test holds it to these.
+export const LOCATION_KEYS = Object.freeze(["lat", "lng", "accuracyM", "capturedAt"]);
+
+// A bound on the radius a phone reports, in metres, to refuse garbage rather
+// than to judge a fix. A real GPS fix is metres to hundreds of metres; a
+// cell-tower or Wi-Fi guess can be a few kilometres. Beyond 100 km the answer
+// says nothing about which household this was, and no position source a phone
+// has produces it — but a hand-made request, or a unit bug (centimetres, say),
+// would. The phone applies the same bound, so the worker hears it at capture.
+export const MAX_LOCATION_ACCURACY_M = 100_000;
+
 export const PAYLOAD_ERROR = {
   INVALID: "invalid_payload",
   TOO_LARGE: "too_large",
@@ -74,6 +94,11 @@ export const DEFINITION_ERROR = "invalid_definition";
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+// Exactly what Date.prototype.toISOString() writes, which is how a phone
+// produces capturedAt. One spelling only — no offsets, no missing milliseconds
+// — so two copies of the same instant are the same text in every comparison.
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
 // Which properties each type may carry beyond key, label, type and required.
 const TYPE_PROPS = {
   text: ["maxLength", "multiline"],
@@ -81,6 +106,7 @@ const TYPE_PROPS = {
   date: [],
   select: ["options"],
   yesno: [],
+  location: [],
 };
 
 const COMMON_PROPS = ["key", "label", "type", "required"];
@@ -237,9 +263,36 @@ function checkField(field) {
 }
 
 /**
- * A whole definition: { title, fields }.
+ * Which field, if any, is the follow-up date. Returns { value: key | null } or
+ * { errors } in validateDefinition's shape. Judged against the fields as SENT,
+ * so the error lands on the card that is the wrong type, and a key that names
+ * no field at all is said at the top of the form.
+ */
+function checkFollowUpField(followUpField, fields) {
+  if (followUpField === null || followUpField === undefined) return { value: null };
+  const fail = (index, key, message) => ({
+    errors: [{ index, key, prop: "followUpField", message }],
+  });
+
+  if (typeof followUpField !== "string") {
+    return fail(null, null, "The follow-up date must be chosen by its field's key.");
+  }
+  const index = fields.findIndex((field) => isPlainObject(field) && field.key === followUpField);
+  if (index === -1) {
+    return fail(null, null, `The follow-up date ${quote(followUpField)} is not a question on this form.`);
+  }
+  // Phones compare it with today's calendar date, which only a date field holds.
+  if (fields[index].type !== "date") {
+    return fail(index, followUpField, "Only a date question can be the follow-up date.");
+  }
+  return { value: followUpField };
+}
+
+/**
+ * A whole definition: { title, fields, followUpField }.
  *
- * Returns { value: { title, fields } } with everything normalised, or
+ * Returns { value: { title, fields, followUpField } } with everything
+ * normalised (followUpField null when none is chosen), or
  *   { error: { reason, message, errors: [{ index, key, prop, message }] } }
  * listing EVERY problem, not just the first, so the builder can mark each
  * field at once. `index` is the field's position in the array sent (null for
@@ -305,8 +358,11 @@ export function validateDefinition(definition) {
     }
   });
 
+  const followUp = checkFollowUpField(definition.followUpField, fields);
+  if (followUp.errors) errors.push(...followUp.errors);
+
   if (errors.length > 0) return failDefinition(errors);
-  return { value: { title, fields: clean } };
+  return { value: { title, fields: clean, followUpField: followUp.value } };
 }
 
 function failDefinition(errors) {
@@ -377,7 +433,7 @@ export function latestPublished(published) {
  * checked against may have moved since.
  *
  * @param {object} args
- * @param {object} args.draft      { title, fields }
+ * @param {object} args.draft      { title, fields, followUpField }
  * @param {Array}  args.published  every published version of the same form type
  */
 export function planPublish({ draft, published }) {
@@ -392,6 +448,7 @@ export function planPublish({ draft, published }) {
     value: {
       title: checked.value.title,
       fields: checked.value.fields,
+      followUpField: checked.value.followUpField,
       version: latest === null ? 1 : latest.version + 1,
     },
   };
@@ -408,6 +465,55 @@ function isCalendarDate(text) {
   if (!ISO_DATE_RE.test(text)) return false;
   const parsed = new Date(text);
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === text;
+}
+
+// The same round trip as a calendar date, for the same reason: the pattern
+// alone would let "2026-02-30T10:00:00.000Z" through as 2 March.
+function isIsoTimestamp(text) {
+  if (!ISO_TIMESTAMP_RE.test(text)) return false;
+  const parsed = new Date(text);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString() === text;
+}
+
+const isFiniteNumber = (value) => typeof value === "number" && Number.isFinite(value);
+
+/**
+ * Why a location answer is malformed, or null.
+ *
+ * Exactly four properties, so an answer cannot smuggle anything else into the
+ * record under a field's name (an address, a photo) past a check that only
+ * looked at the four it knew. capturedAt is the PHONE's clock: it is shown,
+ * labelled as device time, and never used to order anything, so it is checked
+ * for shape only. A phone whose clock is a year out still found the household.
+ *
+ * Messages describe the rule, never the value: a coordinate is where somebody
+ * lives, and rejections are logged.
+ */
+function checkLocation(name, value) {
+  if (!isPlainObject(value)) return `${name} must be a location (latitude, longitude, accuracy, time)`;
+  for (const key of Object.keys(value)) {
+    if (!LOCATION_KEYS.includes(key)) {
+      return `${name} has ${quote(key)}, which a location does not have`;
+    }
+  }
+  for (const key of LOCATION_KEYS) {
+    if (!Object.hasOwn(value, key)) return `${name} is missing ${key}`;
+  }
+
+  const { lat, lng, accuracyM, capturedAt } = value;
+  if (!isFiniteNumber(lat) || lat < -90 || lat > 90) {
+    return `${name} latitude must be a number from -90 to 90`;
+  }
+  if (!isFiniteNumber(lng) || lng < -180 || lng > 180) {
+    return `${name} longitude must be a number from -180 to 180`;
+  }
+  if (!isFiniteNumber(accuracyM) || accuracyM < 0 || accuracyM > MAX_LOCATION_ACCURACY_M) {
+    return `${name} accuracy must be a number of metres from 0 to ${MAX_LOCATION_ACCURACY_M}`;
+  }
+  if (typeof capturedAt !== "string" || !isIsoTimestamp(capturedAt)) {
+    return `${name} capturedAt must be a time written as YYYY-MM-DDTHH:MM:SS.sssZ`;
+  }
+  return null;
 }
 
 /** Why one answer does not fit its field, or null. Never quotes the answer. */
@@ -449,6 +555,8 @@ function checkAnswer(field, value) {
         : `${name} must be one of the options this form version offers`;
     case "yesno":
       return typeof value === "boolean" ? null : `${name} must be yes (true) or no (false)`;
+    case "location":
+      return checkLocation(name, value);
     default:
       return `${name} has a type this server does not know`;
   }

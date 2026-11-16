@@ -35,6 +35,40 @@ describe("samePayload", () => {
   });
 });
 
+describe("locations", () => {
+  const FIX = { lat: 18.520431, lng: 73.856743, accuracyM: 12, capturedAt: "2026-11-11T05:42:10.123Z" };
+
+  // Regression guard: `!==` compares objects by identity, so without a
+  // by-value comparison every location would be "changed" after a pull.
+  test("the same location in another object, in MySQL's key order, is the same answer", () => {
+    const fromServer = JSON.parse(
+      '{"lat": 18.520431, "lng": 73.856743, "accuracyM": 12, "capturedAt": "2026-11-11T05:42:10.123Z"}'
+    );
+    const reordered = { lat: FIX.lat, lng: FIX.lng, accuracyM: FIX.accuracyM, capturedAt: FIX.capturedAt };
+    assert.ok(samePayload({ where: FIX }, { where: fromServer }));
+    assert.ok(samePayload({ where: FIX }, { where: { capturedAt: FIX.capturedAt, ...reordered } }));
+  });
+
+  test("a location that moved, or was re-captured, differs", () => {
+    assert.deepEqual([...differingFields({ where: FIX, n: 1 }, { where: { ...FIX, lat: 18.5205 }, n: 1 })], ["where"]);
+    assert.equal(samePayload({ where: FIX }, { where: { ...FIX, accuracyM: 13 } }), false);
+    assert.equal(
+      samePayload({ where: FIX }, { where: { ...FIX, capturedAt: "2026-11-11T05:43:10.123Z" } }),
+      false
+    );
+  });
+
+  test("a location and no location differ; two uncaptured ones agree", () => {
+    assert.equal(samePayload({ where: FIX }, { where: null }), false);
+    assert.equal(samePayload({ where: FIX }, {}), false);
+    assert.ok(samePayload({ where: null }, {}));
+  });
+
+  test("anything nested deeper is reported as different, never hidden", () => {
+    assert.equal(samePayload({ a: { b: { c: 1 } } }, { a: { b: { c: 1 } } }), false);
+  });
+});
+
 describe("differingFields", () => {
   test("only the fields the two versions disagree about are reported, from either side", () => {
     const server = { householdName: "Patil", memberCount: 5, waterSource: "well" };

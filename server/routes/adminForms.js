@@ -46,6 +46,7 @@ const DEFINITION_COLUMNS = `
   d.version,
   d.title,
   d.fields,
+  d.follow_up_field AS followUpField,
   d.status,
   u.full_name AS createdByName,
   DATE_FORMAT(d.created_at, '${SERVER_TIME_FORMAT}') AS createdAt,
@@ -62,6 +63,7 @@ function toView(row) {
     version: row.version,
     title: row.title,
     fields: row.fields,
+    followUpField: row.followUpField ?? null,
     status: row.status,
     // NULL for the version that was built into the app before.
     createdByName: row.createdByName ?? null,
@@ -194,8 +196,11 @@ router.post(
           };
         }
 
+        // The follow-up date is copied with the fields: it is part of what the
+        // latest version means, and a new version that silently dropped it
+        // would empty every worker's "Visits due" list on its first sync.
         const [[source]] = await conn.query(
-          `SELECT title FROM form_definitions
+          `SELECT title, follow_up_field AS followUpField FROM form_definitions
             WHERE organization_id = ? AND form_type = ? AND version = ?`,
           [organizationId, formType, latest.version]
         );
@@ -203,8 +208,9 @@ router.post(
         const id = crypto.randomUUID();
         await conn.query(
           `INSERT INTO form_definitions
-             (id, organization_id, form_type, version, title, fields, status, created_by)
-           VALUES (?, ?, ?, ?, ?, CAST(? AS JSON), 'draft', ?)`,
+             (id, organization_id, form_type, version, title, fields, follow_up_field,
+              status, created_by)
+           VALUES (?, ?, ?, ?, ?, CAST(? AS JSON), ?, 'draft', ?)`,
           [
             id,
             organizationId,
@@ -212,6 +218,7 @@ router.post(
             latest.version + 1,
             source.title,
             JSON.stringify(latest.fields),
+            source.followUpField ?? null,
             req.user.id,
           ]
         );
@@ -226,7 +233,9 @@ router.post(
   })
 );
 
-// Edit a draft: its title and the whole field list, replaced together.
+// Edit a draft: its title, the whole field list and the follow-up date,
+// replaced together — the follow-up date names one of those fields, so the two
+// are only ever judged as a pair.
 //
 // Every rule publish applies is applied here too, key stability included, so
 // a draft that is saved is a draft that can be published, and the admin hears
@@ -275,9 +284,10 @@ router.put(
       }
 
       await conn.query(
-        `UPDATE form_definitions SET title = ?, fields = CAST(? AS JSON)
+        `UPDATE form_definitions
+            SET title = ?, fields = CAST(? AS JSON), follow_up_field = ?
           WHERE id = ? AND status = 'draft'`,
-        [checked.value.title, JSON.stringify(checked.value.fields), id]
+        [checked.value.title, JSON.stringify(checked.value.fields), checked.value.followUpField, id]
       );
       return { status: 200, body: await readView(conn, organizationId, id) };
     });
@@ -337,7 +347,7 @@ router.post(
         const published = await lockPublished(conn, organizationId, peek.formType);
 
         const [[draft]] = await conn.query(
-          `SELECT title, fields, status FROM form_definitions
+          `SELECT title, fields, follow_up_field AS followUpField, status FROM form_definitions
             WHERE id = ? AND organization_id = ?
               FOR UPDATE`,
           [id, organizationId]
@@ -345,7 +355,10 @@ router.post(
         if (!draft) return { rollback: true, status: 404, body: NOT_FOUND };
         if (draft.status !== "draft") return { rollback: true, status: 409, body: READ_ONLY };
 
-        const plan = planPublish({ draft: { title: draft.title, fields: draft.fields }, published });
+        const plan = planPublish({
+          draft: { title: draft.title, fields: draft.fields, followUpField: draft.followUpField },
+          published,
+        });
         if (plan.error) {
           return {
             rollback: true,
@@ -360,9 +373,15 @@ router.post(
         await conn.query(
           `UPDATE form_definitions
               SET status = 'published', version = ?, title = ?, fields = CAST(? AS JSON),
-                  published_at = NOW(3)
+                  follow_up_field = ?, published_at = NOW(3)
             WHERE id = ? AND status = 'draft'`,
-          [plan.value.version, plan.value.title, JSON.stringify(plan.value.fields), id]
+          [
+            plan.value.version,
+            plan.value.title,
+            JSON.stringify(plan.value.fields),
+            plan.value.followUpField,
+            id,
+          ]
         );
         return { status: 200, body: await readView(conn, organizationId, id) };
       });

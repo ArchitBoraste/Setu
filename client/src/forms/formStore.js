@@ -36,6 +36,9 @@ export async function replaceCatalog(organizationId, forms) {
     version: form.version,
     title: form.title,
     fields: form.fields,
+    // Not indexed, so no new Dexie version: a row stored before this existed
+    // simply has no follow-up date until the next refresh replaces it.
+    followUpField: typeof form.followUpField === "string" ? form.followUpField : null,
     publishedAt: form.publishedAt ?? null,
   }));
 

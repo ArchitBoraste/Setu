@@ -238,6 +238,9 @@ CREATE TABLE record_conflicts (
 -- created_by NULL: a version nobody built in the admin screen (the household
 -- survey that was written into the app before definitions existed).
 --
+-- follow_up_field: the key of the one date field phones list as "Visits due",
+-- or NULL. See migrations/007_form_follow_up_field.sql.
+--
 -- A fresh install gets household_survey version 1 from `npm run seed`
 -- (db/demoData.js); an existing database got it from migration 006.
 -- ============================================================
@@ -248,6 +251,7 @@ CREATE TABLE form_definitions (
   version         INT          NOT NULL,          -- what records.form_version holds
   title           VARCHAR(200) NOT NULL,
   fields          JSON         NOT NULL,          -- [{ key, label, type, required, ... }]
+  follow_up_field VARCHAR(64)  NULL,              -- a date field's key, or NULL
   status          ENUM('draft','published') NOT NULL DEFAULT 'draft',
   created_by      CHAR(36)     NULL,
   created_at      DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),

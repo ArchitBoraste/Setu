@@ -6,6 +6,7 @@ import { describeFields, findDefinition, formatValue, summarise } from "../forms
 import { useFormCatalog } from "../forms/useFormCatalog.js";
 import { refreshForms } from "../sync/formSync.js";
 import CompareGrid from "../components/CompareGrid.jsx";
+import AnswerValue from "../forms/AnswerValue.jsx";
 import { listConflicts, resolveConflict } from "./conflictService.js";
 
 // Temporary review screen, matching the rest of the app: minimal inline
@@ -162,8 +163,12 @@ function VersionCompare({ conflict, definitions }) {
         return (
           <Fragment key={key}>
             <span style={styles.muted}>{label}</span>
-            <span style={tint}>{formatValue(field, current.payload?.[key] ?? null)}</span>
-            <span style={tint}>{formatValue(field, submitted.payload?.[key] ?? null)}</span>
+            <span style={tint}>
+              <AnswerValue field={field} value={current.payload?.[key] ?? null} />
+            </span>
+            <span style={tint}>
+              <AnswerValue field={field} value={submitted.payload?.[key] ?? null} />
+            </span>
           </Fragment>
         );
       })}

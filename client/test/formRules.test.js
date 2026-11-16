@@ -10,6 +10,7 @@ import {
   formatValue,
   isPristine,
   latestDefinition,
+  recordTitle,
   summarise,
   toFormValues,
   toPayload,
@@ -266,5 +267,88 @@ describe("formatValue, describeFields and summarise", () => {
   test("a second date in the summary carries its label, so two dates can be told apart", () => {
     const payload = { householdName: "Shinde", visitDate: "2026-11-10", nextVisitDate: "2026-12-01" };
     assert.equal(summarise(payload, V2), "Shinde · 2026-11-10 · Next visit date: 2026-12-01");
+  });
+
+  test("a record's title is its first one-line text answer, or a placeholder", () => {
+    assert.equal(recordTitle({ householdName: "Patil" }, V1), "Patil");
+    assert.equal(recordTitle({ householdName: null }, V1), "(no name)");
+    assert.equal(recordTitle({ x: 3, y: "Kale" }, null), "Kale");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The location type
+// ---------------------------------------------------------------------------
+
+describe("location answers", () => {
+  const V3 = published(3, [
+    ...V2.fields,
+    { key: "visitLocation", label: "Visit location", type: "location", required: true },
+    { key: "waterPoint", label: "Water point", type: "location", required: false },
+  ]);
+  const FIX = { lat: 18.520431, lng: 73.856743, accuracyM: 12, capturedAt: "2026-11-11T05:42:10.123Z" };
+  const filled = (overrides) => ({
+    ...emptyValues(V3),
+    followUpNeeded: "no",
+    visitLocation: FIX,
+    ...overrides,
+  });
+
+  test("an uncaptured location is held as \"\" and sent as null", () => {
+    const values = emptyValues(V3);
+    assert.equal(values.visitLocation, "");
+    assert.equal(isPristine(values), true);
+    assert.equal(toPayload(V3, values).visitLocation, null);
+  });
+
+  test("a captured location is sent as the answer, as a copy", () => {
+    const values = filled();
+    const payload = toPayload(V3, values);
+    assert.deepEqual(payload.visitLocation, FIX);
+    assert.notEqual(payload.visitLocation, values.visitLocation);
+    assert.equal(isPristine(values), false);
+  });
+
+  test("a stored location round-trips through the form unchanged, and is copied in", () => {
+    const stored = toPayload(V3, filled({ waterPoint: { ...FIX, accuracyM: 30 } }));
+    const values = toFormValues(V3, stored);
+    assert.notEqual(values.visitLocation, stored.visitLocation);
+    assert.deepEqual(toPayload(V3, values), stored);
+  });
+
+  test("a required location blocks saving until captured, with a message about capturing", () => {
+    const problems = checkAnswers(V3, toPayload(V3, filled({ visitLocation: "" })));
+    assert.deepEqual(Object.keys(problems), ["visitLocation"]);
+    assert.match(problems.visitLocation, /Capture the location/);
+  });
+
+  test("an optional location may be left uncaptured", () => {
+    assert.deepEqual(checkAnswers(V3, toPayload(V3, filled())), {});
+  });
+
+  test("a malformed location is reported rather than dropped", () => {
+    for (const bad of [{ ...FIX, lat: 95 }, { ...FIX, extra: 1 }, "18.52, 73.85"]) {
+      const payload = toPayload(V3, filled({ visitLocation: bad }));
+      assert.notEqual(payload.visitLocation, null, JSON.stringify(bad));
+      assert.deepEqual(Object.keys(checkAnswers(V3, payload)), ["visitLocation"], JSON.stringify(bad));
+    }
+  });
+
+  test("reads as coordinates with accuracy, with or without the definition", () => {
+    const field = V3.fields.find((f) => f.key === "visitLocation");
+    assert.equal(formatValue(field, FIX), "18.5204, 73.8567 (±12 m)");
+    assert.equal(formatValue(null, FIX), "18.5204, 73.8567 (±12 m)");
+    assert.equal(formatValue(field, null), "—");
+    assert.doesNotMatch(formatValue(null, { what: 1 }), /object Object/);
+  });
+
+  test("the one-line summary leaves locations out; the list shows them on their own line", () => {
+    const payload = { householdName: "Patil", visitLocation: FIX, memberCount: 4 };
+    assert.equal(summarise(payload, V3), "Patil · Members in household: 4");
+  });
+
+  test("comparison rows include a location like any other field", () => {
+    const rows = describeFields([{ visitLocation: FIX }, { visitLocation: null }], [V3]);
+    assert.deepEqual(rows.map((row) => [row.key, row.label]), [["visitLocation", "Visit location"]]);
   });
 });

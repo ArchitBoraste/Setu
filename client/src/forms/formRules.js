@@ -9,13 +9,16 @@
 //
 // PAYLOAD VALUE RULE (extends the one documented above createRecord in
 // records/recordService.js): numbers are JSON numbers, dates are "YYYY-MM-DD",
-// text and choices are strings, yes/no is true or false, and an unanswered
-// field is null. Coercion happens here, where the definition says which field
-// is which; the server checks the same rules again (server/forms/formRules.js)
-// and is the authority. The checks below exist so a worker hears about a
-// problem while they are still at the household, not at the next sync.
+// text and choices are strings, yes/no is true or false, a location is
+// { lat, lng, accuracyM, capturedAt } (see forms/location.js), and an
+// unanswered field is null. Coercion happens here, where the definition says
+// which field is which; the server checks the same rules again
+// (server/forms/formRules.js) and is the authority. The checks below exist so
+// a worker hears about a problem while they are still at the household, not
+// at the next sync.
 
 import { BUILTIN_FORMS, HOUSEHOLD_SURVEY } from "./builtinForms.js";
+import { checkLocation, formatLocation } from "./location.js";
 
 // The form the capture screen collects. One form type for now; the builder
 // can version it, and other types can be published, but capture asks for this.
@@ -79,7 +82,12 @@ export function chooseDefinition({ catalog, formType = CAPTURE_FORM_TYPE, record
 // Inputs hold strings. Yes/no is held as "yes" / "no" / "" so a select can
 // show "not answered" — a required yes/no starts unanswered rather than
 // pre-ticked, because a default answer is an answer nobody gave.
+//
+// A location is the exception: there is nothing to type, so it is held as the
+// answer object the GPS produced, or "" before one has been captured.
 // ---------------------------------------------------------------------------
+
+const isPlainObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
 export function emptyValues(definition) {
   return Object.fromEntries(definition.fields.map((field) => [field.key, ""]));
@@ -96,6 +104,8 @@ export function toFormValues(definition, payload) {
     const value = payload?.[field.key];
     if (value === null || value === undefined) continue;
     if (field.type === "yesno") values[field.key] = value === true ? "yes" : value === false ? "no" : "";
+    // A copy, so nothing done to the form can reach the stored row's object.
+    else if (field.type === "location") values[field.key] = isPlainObject(value) ? { ...value } : "";
     else values[field.key] = String(value);
   }
   return values;
@@ -110,6 +120,14 @@ export function toPayload(definition, values) {
   const payload = {};
   for (const field of definition.fields) {
     const raw = values?.[field.key];
+    if (field.type === "location") {
+      // Anything other than "not captured" or an answer object is kept as it
+      // is, for the same reason as NaN: checkAnswers says so instead of it
+      // quietly becoming "unanswered".
+      payload[field.key] =
+        raw === "" || raw === null || raw === undefined ? null : isPlainObject(raw) ? { ...raw } : raw;
+      continue;
+    }
     const text = typeof raw === "string" ? raw.trim() : "";
     if (text === "") {
       payload[field.key] = null;
@@ -135,7 +153,11 @@ export function checkAnswers(definition, payload) {
   for (const field of definition.fields) {
     const value = payload?.[field.key] ?? null;
     if (value === null) {
-      if (field.required) problems[field.key] = "Required.";
+      // "Required" alone would leave a worker looking for something to type.
+      if (field.required) {
+        problems[field.key] =
+          field.type === "location" ? "Capture the location before saving." : "Required.";
+      }
       continue;
     }
     const problem = checkOne(field, value);
@@ -172,6 +194,8 @@ function checkOne(field, value) {
       return field.options.includes(value) ? null : "Choose one of the options.";
     case "yesno":
       return typeof value === "boolean" ? null : "Choose yes or no.";
+    case "location":
+      return checkLocation(value);
     default:
       return null;
   }
@@ -181,12 +205,23 @@ function checkOne(field, value) {
 // Reading a payload back: labels, values, a one-line summary
 // ---------------------------------------------------------------------------
 
-/** One answer, for reading. A field nobody answered is "—", never blank. */
+/**
+ * One answer, for reading. A field nobody answered is "—", never blank.
+ *
+ * An object can only be a location, so one is read as a location even when
+ * the definition that says so is not on this device. Anything else that is an
+ * object is shown as its JSON, never as "[object Object]": a value nobody can
+ * read is worse than one that is merely ugly.
+ */
 export function formatValue(field, value) {
   if (value === null || value === undefined || value === "") return "—";
   if (typeof value === "boolean" || field?.type === "yesno") {
     return value === true ? "Yes" : value === false ? "No" : String(value);
   }
+  if (field?.type === "location" || isPlainObject(value)) {
+    return isPlainObject(value) ? formatLocation(value) : String(value);
+  }
+  if (typeof value === "object") return JSON.stringify(value);
   return String(value);
 }
 
@@ -224,23 +259,36 @@ export function describeFields(payloads, definitions) {
 }
 
 /**
- * A record in one line: its first one-line text answer as a title, then the
- * first two other answers that were given, dates first.
+ * What a record is called: its first one-line text answer — the household's
+ * name, on the household survey — or "(no name)".
  *
  * Without the record's definition the keys are all there is, so the first
- * text value stands in for a title and nothing is labelled.
+ * text value stands in.
  */
-export function summarise(payload, definition) {
+export function recordTitle(payload, definition) {
   if (!definition) {
     const firstText = Object.values(payload ?? {}).find((v) => typeof v === "string" && v !== "");
     return firstText ?? "(no name)";
   }
+  const titleField = definition.fields.find((f) => f.type === "text" && !f.multiline);
+  return (titleField && payload?.[titleField.key]) || "(no name)";
+}
+
+/**
+ * A record in one line: its title (see recordTitle), then the first two other
+ * answers that were given, dates first. Without the record's definition, the
+ * title alone.
+ *
+ * Locations are left out, like long notes: a pair of coordinates says nothing
+ * at a glance, and the list shows them on a line of their own with a map link.
+ */
+export function summarise(payload, definition) {
+  const title = recordTitle(payload, definition);
+  if (!definition) return title;
 
   const titleField = definition.fields.find((f) => f.type === "text" && !f.multiline);
-  const title = (titleField && payload?.[titleField.key]) || "(no name)";
-
   const rest = definition.fields
-    .filter((f) => f !== titleField && !(f.type === "text" && f.multiline))
+    .filter((f) => f !== titleField && !(f.type === "text" && f.multiline) && f.type !== "location")
     .filter((f) => payload?.[f.key] !== null && payload?.[f.key] !== undefined && payload?.[f.key] !== "")
     .sort((a, b) => (a.type === "date" ? 0 : 1) - (b.type === "date" ? 0 : 1))
     .slice(0, 2)

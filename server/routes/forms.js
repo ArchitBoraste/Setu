@@ -32,6 +32,7 @@ router.get(
               version,
               title,
               fields,
+              follow_up_field AS followUpField,
               DATE_FORMAT(published_at, '${SERVER_TIME_FORMAT}') AS publishedAt
          FROM form_definitions
         WHERE organization_id = ? AND status = 'published'

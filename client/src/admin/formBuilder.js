@@ -12,6 +12,10 @@
 //             rule); the builder says so instead of letting the admin find out
 //             at publish.
 //
+// And the draft's follow-up date is held as the uid of its card
+// (`followUpUid`), not as a key, so it stays on the right question while that
+// question's key is still being typed. It becomes a key only when sent.
+//
 // The server is the judge of every rule. Nothing here validates beyond what is
 // needed to draw the card.
 
@@ -27,6 +31,7 @@ export const FIELD_TYPE_LABELS = {
   date: "Date",
   select: "Choice (one of a list)",
   yesno: "Yes / no",
+  location: "Location (GPS)",
 };
 
 /**
@@ -73,13 +78,49 @@ export function newEditorField(uid = mintUid()) {
 
 /** A draft as the builder edits it. */
 export function toEditor(draft, keyTypes) {
+  const fields = draft.fields.map((field) => toEditorField(field, keyTypes));
+  const followUp = draft.followUpField
+    ? fields.find((field) => field.key === draft.followUpField)
+    : null;
   return {
     id: draft.id,
     formType: draft.formType,
     version: draft.version,
     title: draft.title,
-    fields: draft.fields.map((field) => toEditorField(field, keyTypes)),
+    fields,
+    followUpUid: followUp?.uid ?? null,
   };
+}
+
+/**
+ * The editor with one card replaced. A card that stops being a date stops
+ * being the follow-up date: the choice is drawn only on date cards, so keeping
+ * it would leave the admin a refusal at Save with no box left to untick.
+ */
+export function replaceField(editor, next) {
+  return {
+    ...editor,
+    fields: editor.fields.map((field) => (field.uid === next.uid ? next : field)),
+    followUpUid: editor.followUpUid === next.uid && next.type !== "date" ? null : editor.followUpUid,
+  };
+}
+
+/** The editor without one card, and without the follow-up date if that was it. */
+export function removeField(editor, uid) {
+  return {
+    ...editor,
+    fields: editor.fields.filter((field) => field.uid !== uid),
+    followUpUid: editor.followUpUid === uid ? null : editor.followUpUid,
+  };
+}
+
+/**
+ * Ticking one card's follow-up box. One date per form, so ticking a second
+ * card moves the choice rather than adding to it; unticking clears it.
+ */
+export function setFollowUp(editor, uid, chosen) {
+  if (chosen) return { ...editor, followUpUid: uid };
+  return editor.followUpUid === uid ? { ...editor, followUpUid: null } : editor;
 }
 
 /**
@@ -134,9 +175,19 @@ export function toDefinitionField(field) {
   return out;
 }
 
-/** What PUT /api/admin/forms/drafts/:id is sent. */
+/**
+ * What PUT /api/admin/forms/drafts/:id is sent. The follow-up card's key as it
+ * stands now; the server checks that it is still a date of this draft.
+ */
 export function toDefinitionBody(editor) {
-  return { title: editor.title, fields: editor.fields.map(toDefinitionField) };
+  const followUp = editor.followUpUid
+    ? editor.fields.find((field) => field.uid === editor.followUpUid)
+    : null;
+  return {
+    title: editor.title,
+    fields: editor.fields.map(toDefinitionField),
+    followUpField: followUp ? followUp.key.trim() : null,
+  };
 }
 
 /**

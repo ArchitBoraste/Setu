@@ -4,6 +4,8 @@ import { Buffer } from "node:buffer";
 import { readFileSync } from "node:fs";
 import {
   DEFINITION_ERROR,
+  LOCATION_KEYS,
+  MAX_LOCATION_ACCURACY_M,
   MAX_PAYLOAD_FIELDS,
   MAX_PAYLOAD_UTF8_BYTES,
   MAX_STRING_LENGTH,
@@ -221,6 +223,92 @@ describe("validateDefinition", () => {
     }));
     assert.equal(validateDefinition({ title: "T", fields }).error?.errors[0].prop, "fields");
   });
+
+  test("a location field is a type of its own, with no type-specific properties", () => {
+    const { value } = validateDefinition({
+      title: "T",
+      fields: [{ key: "visitLocation", label: " Visit location ", type: "location", required: true }],
+    });
+    assert.deepEqual(value.fields, [
+      { key: "visitLocation", label: "Visit location", type: "location", required: true },
+    ]);
+
+    const { error } = validateDefinition({
+      title: "T",
+      fields: [{ key: "where", label: "Where", type: "location", maxLength: 10, options: ["A"] }],
+    });
+    assert.deepEqual(
+      error.errors.map((e) => [e.index, e.prop]),
+      [
+        [0, "maxLength"],
+        [0, "options"],
+      ]
+    );
+  });
+});
+
+describe("validateDefinition: the follow-up date", () => {
+  const FIELDS = [
+    { key: "householdName", label: "Household name", type: "text" },
+    { key: "visitDate", label: "Visit date", type: "date" },
+    { key: "nextVisitDate", label: "Next visit date", type: "date" },
+  ];
+  const withFollowUp = (followUpField, fields = FIELDS) =>
+    validateDefinition({ title: "T", fields, followUpField });
+
+  test("absent or null means the form has none, and comes back as null", () => {
+    assert.equal(validateDefinition({ title: "T", fields: FIELDS }).value.followUpField, null);
+    assert.equal(withFollowUp(null).value.followUpField, null);
+  });
+
+  test("any one date field of the same version may be chosen", () => {
+    assert.equal(withFollowUp("nextVisitDate").value.followUpField, "nextVisitDate");
+    assert.equal(withFollowUp("visitDate").value.followUpField, "visitDate");
+  });
+
+  test("a field of any other type is refused on that field's card", () => {
+    const { error } = withFollowUp("householdName");
+    assert.equal(error.reason, DEFINITION_ERROR);
+    assert.deepEqual(
+      error.errors.map((e) => [e.index, e.key, e.prop]),
+      [[0, "householdName", "followUpField"]]
+    );
+    for (const type of ["number", "select", "yesno", "location"]) {
+      const fields = [{ key: "q", label: "Q", type, ...(type === "select" ? { options: ["A"] } : {}) }];
+      assert.equal(withFollowUp("q", fields).error?.errors[0].prop, "followUpField", type);
+    }
+  });
+
+  test("a key that names no field of this version is refused at the top of the form", () => {
+    const { error } = withFollowUp("dueDate");
+    assert.deepEqual(
+      error.errors.map((e) => [e.index, e.prop]),
+      [[null, "followUpField"]]
+    );
+    assert.match(error.message, /"dueDate"/);
+  });
+
+  test("anything but a key is refused", () => {
+    for (const followUpField of [2, true, ["nextVisitDate"], { key: "nextVisitDate" }, ""]) {
+      assert.equal(
+        withFollowUp(followUpField).error?.errors[0].prop,
+        "followUpField",
+        JSON.stringify(followUpField)
+      );
+    }
+  });
+
+  test("its problem is listed with every other problem, not instead of them", () => {
+    const { error } = validateDefinition({
+      title: "",
+      fields: FIELDS,
+      followUpField: "householdName",
+    });
+    assert.deepEqual(
+      error.errors.map((e) => e.prop),
+      ["title", "followUpField"]
+    );
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -273,6 +361,21 @@ describe("planPublish", () => {
         ],
       }).value.version,
       3
+    );
+  });
+
+  test("the follow-up date is published with the fields, and re-checked against them", () => {
+    const dated = {
+      title: "Survey",
+      fields: [{ key: "next", label: "Next visit", type: "date" }],
+      followUpField: "next",
+    };
+    assert.equal(planPublish({ draft: dated, published: [] }).value.followUpField, "next");
+    assert.equal(planPublish({ draft, published: [] }).value.followUpField, null);
+    const retyped = { ...dated, fields: [{ key: "next", label: "Next visit", type: "text" }] };
+    assert.equal(
+      planPublish({ draft: retyped, published: [] }).error?.errors[0].prop,
+      "followUpField"
     );
   });
 
@@ -447,6 +550,113 @@ describe("validatePayload: every type and rule", () => {
     for (const key of ["name", "age", "seenOn", "colour", "followUp"]) {
       refusedFor(check({ [key]: { nested: 1 } }), key);
       refusedFor(check({ [key]: [1] }), key);
+    }
+  });
+});
+
+describe("validatePayload: location", () => {
+  const FORM = definition([
+    { key: "householdName", label: "Household name", type: "text", required: false },
+    { key: "visitLocation", label: "Visit location", type: "location", required: true },
+    { key: "waterPoint", label: "Water point", type: "location", required: false },
+  ]);
+  const PUNE = { lat: 18.520431, lng: 73.856743, accuracyM: 12, capturedAt: "2026-11-11T05:42:10.123Z" };
+  const at = (overrides) => ({ ...PUNE, ...overrides });
+  const answer = (visitLocation, rest = {}) =>
+    validatePayload(FORM, { householdName: "Patil", visitLocation, ...rest });
+
+  test("a fix from the phone is accepted and stored exactly as sent", () => {
+    const result = answer(PUNE);
+    assert.equal(result.error, undefined);
+    assert.equal(result.value.payloadText, JSON.stringify({ householdName: "Patil", visitLocation: PUNE }));
+  });
+
+  test("the four property names are the ones the phone writes", () => {
+    assert.deepEqual([...LOCATION_KEYS], ["lat", "lng", "accuracyM", "capturedAt"]);
+  });
+
+  test("a required location must be captured; an optional one may be null or absent", () => {
+    refusedFor(answer(null), "visitLocation");
+    refusedFor(validatePayload(FORM, { householdName: "Patil" }), "visitLocation");
+    assert.equal(answer(PUNE, { waterPoint: null }).error, undefined);
+  });
+
+  test("latitude runs from -90 to 90 inclusive", () => {
+    for (const lat of [-90, 0, 90]) assert.equal(answer(at({ lat })).error, undefined, String(lat));
+    for (const lat of [-90.000001, 90.5, 180]) refusedFor(answer(at({ lat })), "visitLocation");
+  });
+
+  test("longitude runs from -180 to 180 inclusive", () => {
+    for (const lng of [-180, 180]) assert.equal(answer(at({ lng })).error, undefined, String(lng));
+    for (const lng of [-180.1, 180.000001, 360]) refusedFor(answer(at({ lng })), "visitLocation");
+  });
+
+  test("accuracy is metres from 0 up to the sanity bound, inclusive", () => {
+    for (const accuracyM of [0, 4.5, MAX_LOCATION_ACCURACY_M]) {
+      assert.equal(answer(at({ accuracyM })).error, undefined, String(accuracyM));
+    }
+    for (const accuracyM of [-1, -0.1, MAX_LOCATION_ACCURACY_M + 1]) {
+      refusedFor(answer(at({ accuracyM })), "visitLocation");
+    }
+  });
+
+  test("every coordinate must be a finite JSON number", () => {
+    for (const bad of ["18.52", null, true, Number.NaN, Number.POSITIVE_INFINITY, [18.52]]) {
+      refusedFor(answer(at({ lat: bad })), "visitLocation");
+      refusedFor(answer(at({ lng: bad })), "visitLocation");
+      refusedFor(answer(at({ accuracyM: bad })), "visitLocation");
+    }
+  });
+
+  test("capturedAt is a real instant written exactly as toISOString() writes it", () => {
+    assert.equal(answer(at({ capturedAt: new Date(0).toISOString() })).error, undefined);
+    for (const capturedAt of [
+      "2026-11-11",
+      "2026-11-11T05:42:10Z",
+      "2026-11-11T05:42:10.123",
+      "2026-11-11T11:12:10.123+05:30",
+      "2026-11-11 05:42:10.123000",
+      "2026-02-30T05:42:10.123Z",
+      "2026-11-11T25:00:00.000Z",
+      "yesterday",
+      1_794_384_130_123,
+      null,
+    ]) {
+      refusedFor(answer(at({ capturedAt })), "visitLocation");
+    }
+  });
+
+  test("exactly the four properties: none missing, none extra", () => {
+    for (const key of LOCATION_KEYS) {
+      const missing = { ...PUNE };
+      delete missing[key];
+      const result = answer(missing);
+      refusedFor(result, "visitLocation");
+      assert.match(result.error.message, new RegExp(`missing ${key}`));
+    }
+    const extra = answer(at({ address: "Near the temple" }));
+    refusedFor(extra, "visitLocation");
+    assert.match(extra.error.message, /"address"/);
+    // A key on Object.prototype is not mistaken for one of the four.
+    refusedFor(answer(JSON.parse(`{"lat":1,"lng":1,"accuracyM":1,"capturedAt":"${PUNE.capturedAt}","constructor":1}`)), "visitLocation");
+  });
+
+  test("anything that is not a single object is refused", () => {
+    for (const bad of ["18.52,73.85", 18.52, true, [18.52, 73.85], [PUNE]]) {
+      refusedFor(answer(bad), "visitLocation");
+    }
+  });
+
+  test("a refusal names the field and the rule, never the coordinates", () => {
+    const result = answer(at({ lat: 91.123456 }));
+    refusedFor(result, "visitLocation");
+    assert.match(result.error.message, /"visitLocation" latitude/);
+    assert.doesNotMatch(result.error.message, /91\.12|73\.85/);
+  });
+
+  test("a location answer is refused by every other type", () => {
+    for (const key of ["name", "age", "seenOn", "colour", "followUp"]) {
+      refusedFor(check({ [key]: PUNE }), key);
     }
   });
 });

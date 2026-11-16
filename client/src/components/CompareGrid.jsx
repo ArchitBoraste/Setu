@@ -1,6 +1,7 @@
 import { Fragment } from "react";
 import { differingFields } from "../lib/payload.js";
-import { describeFields, formatValue } from "../forms/formRules.js";
+import { describeFields } from "../forms/formRules.js";
+import AnswerValue from "../forms/AnswerValue.jsx";
 
 // Two payloads side by side, with the fields that actually differ tinted.
 //
@@ -13,8 +14,9 @@ import { describeFields, formatValue } from "../forms/formRules.js";
 //
 // Labels and value formatting come from the definitions of the form versions
 // the two payloads were captured under, so a record from version 1 reads with
-// version 1's labels, and a yes/no reads "Yes", not "true". A key neither
-// definition declares (a version this device does not have) is shown by name.
+// version 1's labels, a yes/no reads "Yes", not "true", and a location reads as
+// coordinates with a map link. A key neither definition declares (a version
+// this device does not have) is shown by name.
 //
 // The tinting is not decoration. Nobody diffs twenty identical fields by eye,
 // and a worker or supervisor who cannot find the disagreement will either
@@ -69,8 +71,12 @@ export default function CompareGrid({
         return (
           <Fragment key={key}>
             <span style={styles.label}>{label}</span>
-            <span style={tint}>{formatValue(field, left?.[key] ?? null)}</span>
-            <span style={tint}>{formatValue(field, right?.[key] ?? null)}</span>
+            <span style={tint}>
+              <AnswerValue field={field} value={left?.[key] ?? null} />
+            </span>
+            <span style={tint}>
+              <AnswerValue field={field} value={right?.[key] ?? null} />
+            </span>
           </Fragment>
         );
       })}

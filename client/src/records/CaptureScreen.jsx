@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   SYNC_STATE,
   countPendingRecords,
@@ -18,6 +18,7 @@ import {
 import { getCachedUser } from "../auth/authService.js";
 import { shortTime } from "../lib/time.js";
 import CompareGrid from "../components/CompareGrid.jsx";
+import AnswerValue from "../forms/AnswerValue.jsx";
 import FormFields from "../forms/FormFields.jsx";
 import { FORMS_UPDATED_EVENT, loadCatalog } from "../forms/formStore.js";
 import {
@@ -30,7 +31,9 @@ import {
   toFormValues,
   toPayload,
 } from "../forms/formRules.js";
+import { isLocationAnswer } from "../forms/location.js";
 import { EDIT_BLOCK, editBlockReason, seesWholeOrganisation } from "./scope.js";
+import { VISIT_GROUP, VISIT_GROUPS, localDateKey, visitsDue } from "./visitsDue.js";
 
 // Temporary capture screen, drawn from the published form definitions this
 // device holds (see forms/formRules.js for which one is used when):
@@ -42,6 +45,15 @@ import { EDIT_BLOCK, editBlockReason, seesWholeOrganisation } from "./scope.js";
 // Everything here reads IndexedDB. Forms arrive with sign-in and sync; with
 // none downloaded yet, the built-in version 1 is used, so a first start
 // offline can still capture.
+
+// Every form put on screen gets a new id, used as the React key of its
+// questions, so they are mounted afresh rather than reused. A GPS request can
+// take twenty seconds; one still in flight when the worker saves, cancels or
+// opens another record belongs to the form that asked, and remounting is what
+// makes its answer land nowhere instead of in the next household's record
+// (see LocationField.jsx).
+let lastFormId = 0;
+const nextFormId = () => (lastFormId += 1);
 
 /**
  * The form on screen: which definition it is drawn from, what has been typed,
@@ -56,6 +68,7 @@ function freshForm(catalog) {
     values: definition ? emptyValues(definition) : {},
     editingId: null,
     builtin: Boolean(choice.builtin),
+    formId: nextFormId(),
   };
 }
 
@@ -115,6 +128,39 @@ const styles = {
     background: "#f0f9ff",
     marginTop: "0.5rem",
   },
+  // The row's own text colour, not a fixed grey: a fixed dark grey all but
+  // vanished under a dark colour scheme.
+  location: { display: "block", fontSize: 14 },
+  tabs: { display: "flex", gap: "0.5rem", margin: "1rem 0 0.5rem" },
+  tab: (current) => ({ fontWeight: current ? 700 : 400 }),
+  countBadge: (urgent) => ({
+    display: "inline-block",
+    minWidth: "1.25rem",
+    marginLeft: "0.35rem",
+    padding: "0 0.35rem",
+    borderRadius: 999,
+    fontSize: 12,
+    lineHeight: "1.25rem",
+    color: "#fff",
+    background: urgent ? "#b91c1c" : "#b45309",
+  }),
+  groupHeading: (group) => ({
+    margin: "1rem 0 0.25rem",
+    color: group === VISIT_GROUP.OVERDUE ? "#b91c1c" : "inherit",
+  }),
+  // Explicit colours rather than the browser's button defaults, which turn
+  // light-on-light under a dark colour scheme (see ConflictReviewScreen).
+  visit: {
+    display: "block",
+    width: "100%",
+    textAlign: "left",
+    padding: "0.5rem",
+    background: "#fff",
+    color: "#111",
+    border: "1px solid #ddd",
+    borderRadius: 4,
+    cursor: "pointer",
+  },
 };
 
 // Reads only; the caller decides what to do with the result. Keeping state out
@@ -146,6 +192,7 @@ function SurveyForm({ form, problems, onChange, onSubmit, onCancel, busy }) {
   return (
     <form onSubmit={onSubmit} noValidate>
       <FormFields
+        key={form.formId}
         definition={definition}
         values={form.values}
         problems={problems}
@@ -168,6 +215,22 @@ function SurveyForm({ form, problems, onChange, onSubmit, onCancel, busy }) {
 /** The record's own form version, or null when this device does not have it. */
 function definitionOf(record, catalog) {
   return findDefinition(catalog, record.formType, record.formVersion);
+}
+
+/**
+ * The record's locations, one line each with a map link. Kept out of the
+ * one-line summary (see summarise) because coordinates are long and say
+ * nothing at a glance; a line of their own keeps the link one tap away.
+ */
+function LocationLines({ record, definition }) {
+  const located = (definition?.fields ?? []).filter(
+    (field) => field.type === "location" && isLocationAnswer(record.payload?.[field.key])
+  );
+  return located.map((field) => (
+    <span key={field.key} style={styles.location}>
+      {field.label}: <AnswerValue field={field} value={record.payload[field.key]} />
+    </span>
+  ));
 }
 
 /**
@@ -429,6 +492,7 @@ function RecordRow({
       </span>
       {record.deletedAt && <span style={styles.muted}> · deleted</span>}
       <br />
+      <LocationLines record={record} definition={definition} />
       <Attribution record={record} />
       <br />
 
@@ -573,6 +637,75 @@ function listHeading(user, count) {
   return `Your records (${count})`;
 }
 
+function visitsHeading(user) {
+  if (seesWholeOrganisation(user)) return "Visits due in your organisation";
+  if (user?.areaName) return `Visits due in ${user.areaName}`;
+  return "Your visits due";
+}
+
+const TAB = { RECORDS: "records", VISITS: "visits" };
+
+/**
+ * Records with a follow-up date, grouped by when the visit is due. Built from
+ * the same rows and forms as the record list, so it is exactly as offline as
+ * the list is: nothing here asks the server anything.
+ */
+function VisitsDueList({ due, user, busy, onOpen }) {
+  return (
+    <>
+      <h3>{visitsHeading(user)}</h3>
+      <p style={styles.muted}>
+        By this phone&apos;s calendar. A record is listed when its form version has a
+        follow-up date and that date is filled in. Tap one to open it.
+      </p>
+      {due.total === 0 ? (
+        <p style={styles.muted}>No visits scheduled.</p>
+      ) : (
+        VISIT_GROUPS.map(({ id, label }) => {
+          const items = due.groups[id];
+          if (items.length === 0) return null;
+          return (
+            <section key={id}>
+              <h4 style={styles.groupHeading(id)}>
+                {label} ({items.length})
+              </h4>
+              <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
+                {items.map((item) => (
+                  <li key={item.record.id} style={{ marginBottom: "0.35rem" }}>
+                    <button
+                      type="button"
+                      style={styles.visit}
+                      onClick={() => onOpen(item.record)}
+                      disabled={busy || Boolean(item.locked)}
+                    >
+                      <strong>{item.title}</strong> · {item.dueDate}{" "}
+                      <span style={styles.muted}>({item.label})</span>
+                    </button>
+                    {/* Disabled with the reason beside it, as in the record
+                        list: the visit is still due, but this row cannot be
+                        changed on this phone until the lock clears. */}
+                    {item.locked === EDIT_BLOCK.CONFLICT && (
+                      <span style={styles.muted}>
+                        Locked until a supervisor resolves a conflict about it.
+                      </span>
+                    )}
+                    {item.locked === EDIT_BLOCK.OTHER_EDITOR && (
+                      <span style={styles.muted}>
+                        Locked: {item.record.updatedByName ?? "someone else"} changed this on
+                        this phone and has not synced yet.
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          );
+        })
+      )}
+    </>
+  );
+}
+
 function SyncNotice({ summary }) {
   if (!summary) return null;
 
@@ -663,9 +796,22 @@ function formCaption(form) {
 
 export default function CaptureScreen() {
   const [catalog, setCatalog] = useState([]);
-  // { definition, values, editingId, builtin } — see freshForm. definition is
-  // null only until the first read of the catalog.
-  const [form, setForm] = useState({ definition: null, values: {}, editingId: null, builtin: false });
+  // { definition, values, editingId, builtin, formId } — see freshForm.
+  // definition is null only until the first read of the catalog.
+  const [form, setForm] = useState({
+    definition: null,
+    values: {},
+    editingId: null,
+    builtin: false,
+    formId: 0,
+  });
+  const [tab, setTab] = useState(TAB.RECORDS);
+  // This phone's calendar date, "YYYY-MM-DD", which Visits due groups by.
+  const [today, setToday] = useState(() => localDateKey(new Date()));
+  // Bumped to bring the form into view after a visit is opened from the other
+  // tab; the effect below does the scrolling once the form is on screen.
+  const [scrollRequest, setScrollRequest] = useState(0);
+  const formTop = useRef(null);
   // Per-field problems from the last save attempt, by key.
   const [problems, setProblems] = useState({});
   // Why an edit could not be opened, said where the form is.
@@ -728,6 +874,24 @@ export default function CaptureScreen() {
       window.removeEventListener(FORMS_UPDATED_EVENT, onForms);
     };
   }, [refresh]);
+
+  // A phone left open overnight must not go on calling yesterday "today".
+  // Checked each minute and whenever the app comes back to the foreground,
+  // which on a phone is when somebody actually looks. Setting the same string
+  // again does not re-render.
+  useEffect(() => {
+    const tick = () => setToday(localDateKey(new Date()));
+    const timer = window.setInterval(tick, 60_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (scrollRequest > 0) formTop.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [scrollRequest]);
 
   // Every mutation follows the same shape: write to Dexie, then re-read. The
   // write itself never touches the network, so this stays instant offline.
@@ -833,7 +997,16 @@ export default function CaptureScreen() {
       values: toFormValues(choice.definition, record.payload),
       editingId: record.id,
       builtin: choice.builtin,
+      formId: nextFormId(),
     });
+  };
+
+  // A visit opened from the Visits due tab is edited where every edit is: on
+  // the Records tab, in the form at the top.
+  const handleOpenVisit = (record) => {
+    handleEdit(record);
+    setTab(TAB.RECORDS);
+    setScrollRequest((count) => count + 1);
   };
 
   const handleDelete = (record) =>
@@ -869,6 +1042,10 @@ export default function CaptureScreen() {
 
   const toggleExpanded = (id) => setExpandedId((current) => (current === id ? null : id));
 
+  // Worked out on every render from what is already in memory, so it changes
+  // the moment a record is saved or a sync lands, and at midnight.
+  const due = visitsDue({ records, catalog, user, today });
+
   return (
     <div style={styles.section}>
       <h2>{form.definition?.title ?? "Household survey"}</h2>
@@ -886,44 +1063,80 @@ export default function CaptureScreen() {
       <OtherWorkerNotice deviceCounts={deviceCounts} />
 
       {error && <p style={styles.error}>{error}</p>}
-      {formNotice && <p style={styles.notice("warn")}>{formNotice}</p>}
 
-      {form.definition ? (
+      <div style={styles.tabs}>
+        <button
+          type="button"
+          style={styles.tab(tab === TAB.RECORDS)}
+          aria-pressed={tab === TAB.RECORDS}
+          onClick={() => setTab(TAB.RECORDS)}
+        >
+          Records
+        </button>
+        <button
+          type="button"
+          style={styles.tab(tab === TAB.VISITS)}
+          aria-pressed={tab === TAB.VISITS}
+          onClick={() => setTab(TAB.VISITS)}
+          // Spelled out for screen readers, which would otherwise read the
+          // badge as a bare number glued to the tab's name.
+          aria-label={`Visits due: ${due.counts[VISIT_GROUP.OVERDUE]} overdue, ${due.counts[VISIT_GROUP.TODAY]} today`}
+        >
+          Visits due
+          {/* Overdue and today only: the badge is "go now", and counting next
+              month's visits in it would teach a worker to ignore it. Red when
+              any visit is already late. */}
+          {due.dueNow > 0 && (
+            <span style={styles.countBadge(due.counts[VISIT_GROUP.OVERDUE] > 0)}>{due.dueNow}</span>
+          )}
+        </button>
+      </div>
+
+      {tab === TAB.VISITS ? (
+        <VisitsDueList due={due} user={user} busy={busy} onOpen={handleOpenVisit} />
+      ) : (
         <>
-          <p style={styles.muted}>{formCaption(form)}</p>
-          <SurveyForm
-            form={form}
-            problems={problems}
-            onChange={handleChange}
-            onSubmit={handleSubmit}
-            onCancel={handleCancel}
-            busy={busy}
-          />
-        </>
-      ) : (
-        <p style={styles.muted}>Loading the form…</p>
-      )}
+          <div ref={formTop} />
+          {formNotice && <p style={styles.notice("warn")}>{formNotice}</p>}
 
-      <h3>{listHeading(user, records.length)}</h3>
-      {records.length === 0 ? (
-        <p style={styles.muted}>Nothing captured yet.</p>
-      ) : (
-        <ul style={{ listStyle: "none", padding: 0 }}>
-          {records.map((record) => (
-            <RecordRow
-              key={record.id}
-              record={record}
-              user={user}
-              catalog={catalog}
-              onEdit={handleEdit}
-              onDelete={handleDelete}
-              onDismiss={handleDismissNotice}
-              busy={busy}
-              expanded={expandedId === record.id}
-              onToggle={toggleExpanded}
-            />
-          ))}
-        </ul>
+          {form.definition ? (
+            <>
+              <p style={styles.muted}>{formCaption(form)}</p>
+              <SurveyForm
+                form={form}
+                problems={problems}
+                onChange={handleChange}
+                onSubmit={handleSubmit}
+                onCancel={handleCancel}
+                busy={busy}
+              />
+            </>
+          ) : (
+            <p style={styles.muted}>Loading the form…</p>
+          )}
+
+          <h3>{listHeading(user, records.length)}</h3>
+          {records.length === 0 ? (
+            <p style={styles.muted}>Nothing captured yet.</p>
+          ) : (
+            <ul style={{ listStyle: "none", padding: 0 }}>
+              {records.map((record) => (
+                <RecordRow
+                  key={record.id}
+                  record={record}
+                  user={user}
+                  catalog={catalog}
+                  onEdit={handleEdit}
+                  onDelete={handleDelete}
+                  onDismiss={handleDismissNotice}
+                  busy={busy}
+                  expanded={expandedId === record.id}
+                  onToggle={toggleExpanded}
+                />
+              ))}
+            </ul>
+          )}
+        </>
       )}
     </div>
   );

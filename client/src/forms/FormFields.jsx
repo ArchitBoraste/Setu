@@ -1,9 +1,13 @@
+import { useId } from "react";
+import LocationField from "./LocationField.jsx";
+
 // The inputs for one form definition, drawn from its fields.
 //
 // Used by the capture screen and by the admin's live preview, so what an admin
 // sees while building a version is exactly what a worker will be shown. Values
-// are the strings forms/formRules.js keeps (see toFormValues); turning them into
-// a payload, and checking it, is the caller's job.
+// are the strings forms/formRules.js keeps (see toFormValues) — or, for a
+// location, the captured answer; turning them into a payload, and checking it,
+// is the caller's job.
 
 const styles = {
   label: { display: "block", marginBottom: "0.75rem" },
@@ -70,10 +74,42 @@ function Control({ field, value, onChange, disabled, invalid }) {
   }
 }
 
+function RequiredMark() {
+  return (
+    <span style={styles.required} aria-label="required">
+      {" "}
+      *
+    </span>
+  );
+}
+
+/**
+ * A location question. A group named by its label rather than a <label>
+ * around it: a label forwards every click on its text to the first button
+ * inside, so tapping the question's name would start a GPS request.
+ */
+function LocationQuestion({ field, value, onChange, problem, disabled }) {
+  const labelId = useId();
+  return (
+    <div role="group" aria-labelledby={labelId} style={styles.label}>
+      <span id={labelId}>
+        {field.label}
+        {field.required && <RequiredMark />}
+      </span>
+      <LocationField value={value} onChange={onChange} disabled={disabled} invalid={Boolean(problem)} />
+      {problem && (
+        <span role="alert" style={styles.problem}>
+          {problem}
+        </span>
+      )}
+    </div>
+  );
+}
+
 /**
  * @param {object}   props
  * @param {object}   props.definition  { fields }
- * @param {object}   props.values      key -> string
+ * @param {object}   props.values      key -> string (a location: its answer or "")
  * @param {Function} props.onChange    (nextValues) => void
  * @param {object}   [props.problems]  key -> message, shown under the field
  * @param {boolean}  [props.disabled]
@@ -81,15 +117,22 @@ function Control({ field, value, onChange, disabled, invalid }) {
 export default function FormFields({ definition, values, onChange, problems = {}, disabled = false }) {
   return definition.fields.map((field) => {
     const problem = problems[field.key];
+    if (field.type === "location") {
+      return (
+        <LocationQuestion
+          key={field.key}
+          field={field}
+          value={values?.[field.key] ?? ""}
+          onChange={(next) => onChange({ ...values, [field.key]: next })}
+          problem={problem}
+          disabled={disabled}
+        />
+      );
+    }
     return (
       <label key={field.key} style={styles.label}>
         {field.label}
-        {field.required && (
-          <span style={styles.required} aria-label="required">
-            {" "}
-            *
-          </span>
-        )}
+        {field.required && <RequiredMark />}
         <Control
           field={field}
           value={values?.[field.key] ?? ""}

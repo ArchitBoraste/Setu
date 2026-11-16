@@ -1,0 +1,32 @@
+-- ============================================================
+-- 007 — the follow-up date of a form version.
+--
+-- A form version may name ONE of its date fields as the date the household
+-- should next be visited. Phones list records by it, offline, in "Visits due".
+-- It holds that field's key, or NULL for a version without one.
+--
+-- A column rather than a flag inside `fields`, so "at most one per version" is
+-- the shape of the data instead of a rule every reader has to re-check. The
+-- server's rule (server/forms/formRules.js, validateDefinition) is that it
+-- names a date field of the same row; it is applied on every draft save and
+-- again at publish, which are the only writes this table takes. Not a CHECK
+-- constraint: the rule reads inside the JSON of `fields`, and stating it twice
+-- in two languages is how the two copies come to disagree.
+--
+-- Existing rows get NULL, which is what they mean: no version published before
+-- this had a follow-up date. Published rows are otherwise left exactly as they
+-- were.
+--
+-- VARCHAR(64): the longest key FIELD_KEY_RE allows.
+--
+-- APPLY THIS BEFORE STARTING THE NEW SERVER CODE. The new form routes select
+-- this column; the old code never names it, so applying it under the old
+-- server is safe. From PowerShell, in the repo root:
+--
+--   Get-Content server/db/migrations/007_form_follow_up_field.sql | mysql -u root -p setu
+--
+-- RUN ONCE. A second run fails at ADD COLUMN and changes nothing.
+-- ============================================================
+
+ALTER TABLE form_definitions
+  ADD COLUMN follow_up_field VARCHAR(64) NULL AFTER fields;

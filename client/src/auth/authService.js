@@ -269,6 +269,11 @@ export async function logout() {
  * Wipes every local table, not just authCache, so the next person to use a shared
  * phone cannot see the previous worker's data. This includes tables added in later
  * steps (collected records), because it goes through db.tables.
+ *
+ * Records and meta (which holds the device id) go in the same transaction, and
+ * that is load-bearing: a pull leaves out rows this device id wrote, so wiping
+ * the records while keeping the id would stop them ever coming back. See
+ * getDeviceId() in lib/device.js.
  */
 export async function removeAccountFromDevice() {
   const row = await getAuthRow();

@@ -411,8 +411,15 @@ function windowParams({ since, scope, until, limit }) {
   return params;
 }
 
-function pullPageWithRetry({ since, scope, until, after, limit }) {
+// deviceId tells the server which install is asking, so the page leaves out the
+// rows whose current version this install wrote itself. It already holds every
+// one of them, and without this each push came back once as a download the
+// device threw away (see parseDeviceId in server/sync/pullRules.js). Only the
+// record feed takes it: resolutions are written by a supervisor, never by a
+// device, so there is nothing of this phone's to leave out there.
+function pullPageWithRetry({ since, scope, until, after, limit, deviceId }) {
   const params = windowParams({ since, scope, until, limit });
+  if (deviceId) params.set("deviceId", deviceId);
   if (after) {
     params.set("afterUpdatedAt", after.updatedAt);
     params.set("afterId", after.id);
@@ -771,7 +778,7 @@ async function pullResolutions(user, summary, { since, scope, deviceId }) {
  * Walks the record pages of a window whose edge and scope the resolutions feed
  * has already fixed.
  */
-async function pullRecords(user, summary, { since, scope, until, servedScope }) {
+async function pullRecords(user, summary, { since, scope, until, servedScope, deviceId }) {
   let after = null;
   let pages = 0;
 
@@ -782,6 +789,7 @@ async function pullRecords(user, summary, { since, scope, until, servedScope }) 
       until,
       after,
       limit: PULL_PAGE_SIZE,
+      deviceId,
     });
 
     // Checked before the page is applied. Rows from another scope belong to a
@@ -846,7 +854,8 @@ async function releaseLegacyDeletionLocks(user, summary) {
 async function pullChanges(user, summary) {
   const cursor = await getSyncCursor(user.userId);
   // Which phone this is, so the resolutions half can recognise the disputes
-  // this phone raised. One value per install; read once per sync.
+  // this phone raised and the record half can leave out this phone's own
+  // writes. One value per install; read once per sync.
   const deviceId = await getDeviceId();
 
   // The same request on every page of both halves: the cursor and the scope it
@@ -864,7 +873,12 @@ async function pullChanges(user, summary) {
   // interval nobody fixed.
   if (!until || !served) return;
 
-  await pullRecords(current, summary, { ...request, until, servedScope: served.key });
+  await pullRecords(current, summary, {
+    ...request,
+    until,
+    servedScope: served.key,
+    deviceId,
+  });
 
   // After BOTH halves, never before the resolutions: a flagged row that was a
   // real conflict already decided on the server must be adopted by its

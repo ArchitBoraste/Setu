@@ -49,6 +49,7 @@ Supervisor reporting is online-only too, for a gentler reason: the dashboard and
 - **The push queue is selected by `lastEditedBy` (who made the unsent change), never `createdBy`.** Otherwise one worker's edit to another's record is never pushed, or is pushed under the wrong identity on a shared phone. The unsynced counts use the same rule.
 - **A row holding another user's unsent change cannot be edited on that phone** until that user syncs; editing on top would send their work under your name.
 - **Sync order is push, then pull.** Pulling first returns stale versions of rows the device is about to overwrite.
+- **A pull leaves out the rows this install wrote last.** The device sends its device id on `GET /api/sync/pull`, and the server skips rows whose `device_id` matches, because that install already holds them (otherwise every push came back once as a wasted download). This is safe only while **an install's device id never outlives its records**: `removeAccountFromDevice()` clears both together, and anything else that deletes local records must remove the device id too.
 - **`authCache` holds exactly one row** — the person signed in on this device. Never cache another user's hash or tokens.
 - The client decides what to *render*; the server decides what is *allowed*. Always re-check roles from the verified JWT, never from anything the client sends. Privileged online routes (`/api/conflicts`, `/api/admin`) also re-check active and role in the database with `requireLiveRole`.
 

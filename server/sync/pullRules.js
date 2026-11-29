@@ -4,6 +4,7 @@
 // the delta window wrong does not throw, it silently stops delivering records,
 // and a bug that quiet has to be testable without a database.
 
+import { RESOLVED_DEVICE_ID } from "./pushRules.js";
 import { isScopeKey } from "./scopeRules.js";
 
 export const DEFAULT_PULL_LIMIT = 100;
@@ -139,6 +140,40 @@ function parseScope(scope) {
 }
 
 /**
+ * The requesting install's own device id, whose writes the record pull leaves
+ * out. Absent is allowed — builds before this sent none — and leaves nothing out.
+ *
+ * WHY: THE ECHO. Without this, every write a phone pushes comes back to that
+ * same phone once, in the pull that ends the sync (once the row is older than
+ * PULL_COMMIT_LAG_MS) or in the next one, and is thrown away on arrival:
+ * classifyPulledRow() sees the version the phone already holds and skips it.
+ * Measured with the bench, that was about 1/D of the record bytes a phone
+ * downloads in a village of D workers — on a field worker's data allowance, for
+ * rows that change nothing.
+ *
+ * records.device_id names the install whose write produced the stored version.
+ * That install holds that version, or something newer it has not sent yet, so
+ * leaving the row out of ITS pull loses nothing — PROVIDED an install's device
+ * id never outlives its records. Today it cannot: the id lives in IndexedDB
+ * beside the records, and removeAccountFromDevice() clears every table at once.
+ * Anything that ever deletes local records must reset the device id with them,
+ * or this exclusion would hide those records from that phone for good.
+ *
+ * Narrowing only: a device can use this to receive less, never more, and only
+ * for itself. The nil UUID is refused by name, exactly as on push: it marks a
+ * version written by a conflict resolution, and leaving those out would hide a
+ * supervisor's decisions from the phone asking.
+ */
+function parseDeviceId(deviceId) {
+  if (deviceId === undefined) return { value: null };
+  if (typeof deviceId !== "string" || !UUID_RE.test(deviceId)) {
+    return { error: "deviceId must be a UUID" };
+  }
+  if (deviceId === RESOLVED_DEVICE_ID) return { error: "deviceId is reserved" };
+  return { value: deviceId };
+}
+
+/**
  * Validates the query string and returns the values the route will bind.
  *
  * Every timestamp here was minted by this server and handed to the device as an
@@ -149,7 +184,7 @@ function parseScope(scope) {
 export function validatePullQuery(query) {
   const fail = (message) => ({ error: message });
 
-  const { since, until, afterUpdatedAt, afterId, limit, scope } = query ?? {};
+  const { since, until, afterUpdatedAt, afterId, limit, scope, deviceId } = query ?? {};
 
   if (since !== undefined && !isServerTime(since)) {
     return fail("since must be a server timestamp previously returned by /pull");
@@ -177,6 +212,9 @@ export function validatePullQuery(query) {
   if (page.error) return fail(page.error);
   const pageSize = page.value;
 
+  const excludeDevice = parseDeviceId(deviceId);
+  if (excludeDevice.error) return fail(excludeDevice.error);
+
   return {
     value: {
       since: since ?? EPOCH_CURSOR,
@@ -185,6 +223,7 @@ export function validatePullQuery(query) {
       afterId: hasAfter ? afterId : null,
       pageSize,
       requestedScope: requestedScope.value,
+      excludeDeviceId: excludeDevice.value,
     },
   };
 }

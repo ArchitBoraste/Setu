@@ -602,11 +602,19 @@ const PULL_ORDER = `ORDER BY r.updated_at ASC, r.id ASC LIMIT ?`;
 // and sorts the union. At a village's size that sort is small; if an area grows
 // to tens of thousands of rows, split this into a UNION ALL of two ordered,
 // limited halves.
+//
+// Both statements leave out the rows whose current version this very install
+// wrote (r.device_id <> ?): it already holds them, and sending them back was
+// pure download for nothing. See parseDeviceId() in sync/pullRules.js for why
+// that is safe and what it relies on. A device that sends no id binds '', which
+// no row has (device_id is NOT NULL and always a UUID), so older builds get
+// exactly what they always got, from the same statement.
 const PULL_AREA = `
   SELECT ${PULL_COLUMNS}
    ${PULL_FROM}
    WHERE r.organization_id = ?
      AND (r.area_id = ? OR (r.area_id IS NULL AND r.created_by = ?))
+     AND r.device_id <> ?
      AND ${PULL_WINDOW}
    ${PULL_ORDER}`;
 
@@ -614,6 +622,7 @@ const PULL_ORGANIZATION = `
   SELECT ${PULL_COLUMNS}
    ${PULL_FROM}
    WHERE r.organization_id = ?
+     AND r.device_id <> ?
      AND ${PULL_WINDOW}
    ${PULL_ORDER}`;
 
@@ -648,7 +657,7 @@ router.get(
     const parsed = validatePullQuery(req.query);
     if (parsed.error) return res.status(400).json({ error: parsed.error });
 
-    const { requestedUntil, afterUpdatedAt, afterId, pageSize, requestedScope } =
+    const { requestedUntil, afterUpdatedAt, afterId, pageSize, requestedScope, excludeDeviceId } =
       parsed.value;
     const scope = scopeFor(req.user);
     const since = sinceForScope({
@@ -681,10 +690,13 @@ router.get(
 
     // Two complete statements chosen by scope, rather than one assembled from
     // fragments. Both are fully parameterised.
+    const ownDevice = excludeDeviceId ?? "";
+
     const [rows] =
       scope.kind === SCOPE_KIND.ORGANISATION
         ? await pool.query(PULL_ORGANIZATION, [
             req.user.organizationId,
+            ownDevice,
             ...windowParams,
             probeSize,
           ])
@@ -692,6 +704,7 @@ router.get(
             req.user.organizationId,
             req.user.areaId,
             req.user.id,
+            ownDevice,
             ...windowParams,
             probeSize,
           ]);

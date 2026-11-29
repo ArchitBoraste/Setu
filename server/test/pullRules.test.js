@@ -104,6 +104,7 @@ describe("validatePullQuery", () => {
         afterId: null,
         pageSize: DEFAULT_PULL_LIMIT,
         requestedScope: null,
+        excludeDeviceId: null,
       });
     }
   });
@@ -131,6 +132,7 @@ describe("validatePullQuery", () => {
       afterId: null,
       pageSize: DEFAULT_PULL_LIMIT,
       requestedScope: null,
+      excludeDeviceId: null,
     });
   });
 
@@ -170,6 +172,34 @@ describe("validatePullQuery", () => {
     assert.equal(validatePullQuery({ limit: "100000" }).value.pageSize, MAX_PULL_LIMIT);
     assert.equal(validatePullQuery({ limit: String(MAX_PULL_LIMIT) }).value.pageSize, MAX_PULL_LIMIT);
     assert.equal(validatePullQuery({ limit: "1" }).value.pageSize, 1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The requesting install's device id: rows it wrote last are left out
+// ---------------------------------------------------------------------------
+
+describe("the requesting device on the record feed", () => {
+  const THIS_DEVICE = "0f8e5c1a-6b2d-4e7f-9a3c-5d1e2f3a4b5c";
+
+  test("a device id is passed through, so the pull can leave out that install's own writes", () => {
+    assert.equal(validatePullQuery({ deviceId: THIS_DEVICE }).value.excludeDeviceId, THIS_DEVICE);
+  });
+
+  test("no device id leaves nothing out: older builds get what they always got", () => {
+    assert.equal(validatePullQuery({ since: CURSOR }).value.excludeDeviceId, null);
+  });
+
+  test("anything that is not a UUID is refused rather than ignored", () => {
+    for (const deviceId of ["", "phone-1", `${THIS_DEVICE}x`, [THIS_DEVICE, THIS_DEVICE]]) {
+      assert.ok(validatePullQuery({ deviceId }).error, `deviceId ${JSON.stringify(deviceId)}`);
+    }
+  });
+
+  // Regression guard: versions written by a conflict resolution carry the nil
+  // UUID. A pull that left those out would hide a supervisor's decisions.
+  test("the id reserved for conflict resolutions is refused", () => {
+    assert.ok(validatePullQuery({ deviceId: "00000000-0000-0000-0000-000000000000" }).error);
   });
 });
 

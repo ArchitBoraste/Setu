@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "description": "Setu sync measurements. Not a workspace: it imports the client's and server's own modules by path and uses only dependencies already installed at the root.",
+  "type": "module"
+}

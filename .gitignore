@@ -10,3 +10,9 @@ build/
 
 # Claude Code local tooling config
 .claude/
+
+# bench: keep summaries in git, raw run data outside
+bench/results/**
+!bench/results/**/
+!bench/results/**/*.md
+!bench/results/**/*.csv

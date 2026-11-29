@@ -8,7 +8,8 @@
     "server"
   ],
   "scripts": {
-    "test": "npm test --workspaces"
+    "test": "npm test --workspaces",
+    "bench": "node bench/run.js"
   },
   "license": "MIT"
 }

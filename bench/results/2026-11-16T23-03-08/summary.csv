@@ -1,0 +1,490 @@
+experiment,condition,metric,unit,n,median,p95,min,max
+E1,N=100,pusher_sync_time,ms,5,639.3061999999991,828.4952000000048,522.1815999999963,828.4952000000048
+E1,N=100,push_phase_time,ms,5,616.8600999999944,804.3105999999971,504.1860000000015,804.3105999999971
+E1,N=100,push_phase_requests,count,5,2,2,2,2
+E1,N=100,push_phase_bytes_up,bytes,5,37052,37306,36737,37306
+E1,N=100,push_phase_bytes_down,bytes,5,19766,19766,19766,19766
+E1,N=100,pusher_whole_sync_requests,count,5,5,5,5,5
+E1,N=100,pusher_whole_sync_bytes,bytes,5,60408,60662,60093,60662
+E1,N=100,pusher_echo_rows,count,5,0,0,0,0
+E1,N=100,pusher_echo_bytes,bytes,5,2054,2054,2054,2054
+E1,N=100,puller_sync_time,ms,5,61.45420000000013,64.89310000000114,21.04769999999553,64.89310000000114
+E1,N=100,puller_requests,count,5,3,3,3,3
+E1,N=100,puller_bytes_up,bytes,5,1240,1240,1240,1240
+E1,N=100,puller_bytes_down,bytes,5,66511,66765,66196,66765
+E1,N=100,puller_bytes_gzip_bodies_modeled,bytes,5,8830,8881,8816,8881
+E1,N=100,mean_payload,bytes,5,173.58,176.12,170.43,176.12
+E1,N=100,push_phase_modeled_2g,s,5,10.49088,10.53152,10.44048,10.53152
+E1,N=100,push_phase_modeled_3g,s,5,1.7363600000000001,1.7414399999999999,1.73006,1.7414399999999999
+E1,N=100,puller_modeled_2g,s,5,12.94016,12.9808,12.889759999999999,12.9808
+E1,N=100,puller_modeled_3g,s,5,2.25502,2.2601,2.24872,2.2601
+E1,N=1000,pusher_sync_time,ms,5,5198.451700000005,6445.591800000009,4394.2759999999835,6445.591800000009
+E1,N=1000,push_phase_time,ms,5,5142.374899999981,6385.327799999985,4330.538399999932,6385.327799999985
+E1,N=1000,push_phase_requests,count,5,20,20,20,20
+E1,N=1000,push_phase_bytes_up,bytes,5,369938,370374,368714,370374
+E1,N=1000,push_phase_bytes_down,bytes,5,197660,197660,197660,197660
+E1,N=1000,pusher_whole_sync_requests,count,5,23,23,23,23
+E1,N=1000,pusher_whole_sync_bytes,bytes,5,571188,571624,569964,571624
+E1,N=1000,pusher_echo_rows,count,5,0,0,0,0
+E1,N=1000,pusher_echo_bytes,bytes,5,2054,2054,2054,2054
+E1,N=1000,puller_sync_time,ms,5,93.29920000000857,95.02370000000519,88.87210000000778,95.02370000000519
+E1,N=1000,puller_requests,count,5,12,12,12,12
+E1,N=1000,puller_bytes_up,bytes,5,6298,6298,6298,6298
+E1,N=1000,puller_bytes_down,bytes,5,649435,649871,648211,649871
+E1,N=1000,puller_bytes_gzip_bodies_modeled,bytes,5,70037,70067,69781,70067
+E1,N=1000,mean_payload,bytes,5,172.998,173.434,171.774,173.434
+E1,N=1000,push_phase_modeled_2g,s,5,104.81568,104.88544,104.61984,104.88544
+E1,N=1000,push_phase_modeled_3g,s,5,17.35196,17.360680000000002,17.32748,17.360680000000002
+E1,N=1000,puller_modeled_2g,s,5,113.31727999999997,113.38703999999998,113.12143999999999,113.38703999999998
+E1,N=1000,puller_modeled_3g,s,5,16.714660000000002,16.72338,16.69018,16.72338
+E1,N=5000,pusher_sync_time,ms,5,24424.44160000002,33215.173699999985,18683.90790000005,33215.173699999985
+E1,N=5000,push_phase_time,ms,5,23873.49200000032,32562.9083000003,18127.60600000003,32562.9083000003
+E1,N=5000,push_phase_requests,count,5,100,100,100,100
+E1,N=5000,push_phase_bytes_up,bytes,5,1848701,1848883,1841371,1848883
+E1,N=5000,push_phase_bytes_down,bytes,5,988300,988300,988300,988300
+E1,N=5000,pusher_whole_sync_requests,count,5,103,103,103,103
+E1,N=5000,pusher_whole_sync_bytes,bytes,5,2840591,2840773,2833261,2840773
+E1,N=5000,pusher_echo_rows,count,5,0,0,0,0
+E1,N=5000,pusher_echo_bytes,bytes,5,2054,2054,2054,2054
+E1,N=5000,puller_sync_time,ms,5,736.4584000000032,859.9414000000106,470.51819999999134,859.9414000000106
+E1,N=5000,puller_requests,count,5,52,52,52,52
+E1,N=5000,puller_bytes_up,bytes,5,28778,28778,28778,28778
+E1,N=5000,puller_bytes_down,bytes,5,3239478,3239660,3232148,3239660
+E1,N=5000,puller_bytes_gzip_bodies_modeled,bytes,5,340148,340416,339874,340416
+E1,N=5000,mean_payload,bytes,5,172.8002,172.8366,171.3342,172.8366
+E1,N=5000,push_phase_modeled_2g,s,5,523.9201599999999,523.9492799999998,522.7473599999998,523.9492799999998
+E1,N=5000,push_phase_modeled_3g,s,5,86.74001999999999,86.74366000000003,86.59341999999998,86.74366000000003
+E1,N=5000,puller_modeled_2g,s,5,559.32096,559.3500799999999,558.1481600000001,559.3500799999999
+E1,N=5000,puller_modeled_3g,s,5,80.96511999999998,80.96875999999999,80.81851999999999,80.96875999999999
+E1,N=10000,pusher_sync_time,ms,5,41826.78319999995,48232.50840000005,30685.767999999982,48232.50840000005
+E1,N=10000,push_phase_time,ms,5,39973.03769999975,45953.96719999984,29647.341199999966,45953.96719999984
+E1,N=10000,push_phase_requests,count,5,200,200,200,200
+E1,N=10000,push_phase_bytes_up,bytes,5,3693350,3698142,3689974,3698142
+E1,N=10000,push_phase_bytes_down,bytes,5,1976600,1976600,1976600,1976600
+E1,N=10000,pusher_whole_sync_requests,count,5,203,203,203,203
+E1,N=10000,pusher_whole_sync_bytes,bytes,5,5673540,5678332,5670164,5678332
+E1,N=10000,pusher_echo_rows,count,5,0,0,0,0
+E1,N=10000,pusher_echo_bytes,bytes,5,2054,2054,2054,2054
+E1,N=10000,puller_sync_time,ms,5,4164.306300000055,10610.237100000028,774.8277000000235,10610.237100000028
+E1,N=10000,puller_requests,count,5,102,102,102,102
+E1,N=10000,puller_bytes_up,bytes,5,56878,56878,56878,56878
+E1,N=10000,puller_bytes_down,bytes,5,6473227,6478020,6469851,6478020
+E1,N=10000,puller_bytes_gzip_bodies_modeled,bytes,5,676231,676652,675317,676652
+E1,N=10000,mean_payload,bytes,5,172.395,172.8742,172.0574,172.8742
+E1,N=10000,push_phase_modeled_2g,s,5,1047.1920000000002,1047.9587200000003,1046.6518399999998,1047.9587200000003
+E1,N=10000,push_phase_modeled_3g,s,5,173.39899999999997,173.4948400000001,173.3314799999999,173.4948400000001
+E1,N=10000,puller_modeled_2g,s,5,1116.2167999999992,1116.98368,1115.6766399999995,1116.98368
+E1,N=10000,puller_modeled_3g,s,5,161.20209999999994,161.29796000000002,161.13458000000006,161.29796000000002
+E2,"N=100,k=0%",changed_records,count,5,0,0,0,0
+E2,"N=100,k=0%",delta_sync_bytes,bytes,5,3764,3764,3764,3764
+E2,"N=100,k=0%",delta_sync_requests,count,5,3,3,3,3
+E2,"N=100,k=0%",delta_sync_time,ms,5,20.166199999999662,47.21379999999772,18.153800000000047,47.21379999999772
+E2,"N=100,k=0%",full_redownload_bytes,bytes,5,67751,68005,67436,68005
+E2,"N=100,k=0%",full_redownload_requests,count,5,3,3,3,3
+E2,"N=100,k=0%",full_redownload_time,ms,5,22.26929999999993,51.43970000000263,9.017500000001746,51.43970000000263
+E2,"N=100,k=0%",bytes_reduction_vs_full,percent,5,94.44436244483477,94.46511285934858,94.41841153093303,94.46511285934858
+E2,"N=100,k=0%",download_bytes_reduction_vs_full,percent,5,96.46674986092526,96.4801917172171,96.44993655205752,96.4801917172171
+E2,"N=100,k=0%",delta_modeled_2g,s,5,2.7022399999999998,2.7022399999999998,2.7022399999999998,2.7022399999999998
+E2,"N=100,k=0%",full_modeled_2g,s,5,12.94016,12.9808,12.889759999999999,12.9808
+E2,"N=100,k=0%",delta_modeled_3g,s,5,0.9752799999999999,0.9752799999999999,0.9752799999999999,0.9752799999999999
+E2,"N=100,k=0%",full_modeled_3g,s,5,2.25502,2.2601,2.24872,2.2601
+E2,"N=100,k=1%",changed_records,count,5,1,1,1,1
+E2,"N=100,k=1%",delta_sync_bytes,bytes,5,4364,4447,4361,4447
+E2,"N=100,k=1%",delta_sync_requests,count,5,3,3,3,3
+E2,"N=100,k=1%",delta_sync_time,ms,5,27.894899999999325,48.98639999999432,18.315600000001723,48.98639999999432
+E2,"N=100,k=1%",full_redownload_bytes,bytes,5,67688,68005,67436,68005
+E2,"N=100,k=1%",full_redownload_requests,count,5,3,3,3,3
+E2,"N=100,k=1%",full_redownload_time,ms,5,41.437899999989895,60.294999999998254,18.10099999999875,60.294999999998254
+E2,"N=100,k=1%",bytes_reduction_vs_full,percent,5,93.54848247416584,93.58723623262996,93.40559938311881,93.58723623262996
+E2,"N=100,k=1%",download_bytes_reduction_vs_full,percent,5,95.55742963420327,95.58601063431439,95.41815215420871,95.58601063431439
+E2,"N=100,k=1%",delta_modeled_2g,s,5,2.79824,2.81152,2.79776,2.81152
+E2,"N=100,k=1%",full_modeled_2g,s,5,12.93008,12.9808,12.889759999999999,12.9808
+E2,"N=100,k=1%",delta_modeled_3g,s,5,0.9872799999999999,0.9889399999999999,0.98722,0.9889399999999999
+E2,"N=100,k=1%",full_modeled_3g,s,5,2.25376,2.2601,2.24872,2.2601
+E2,"N=100,k=5%",changed_records,count,5,5,5,5,5
+E2,"N=100,k=5%",delta_sync_bytes,bytes,5,6929,7002,6893,7002
+E2,"N=100,k=5%",delta_sync_requests,count,5,3,3,3,3
+E2,"N=100,k=5%",delta_sync_time,ms,5,43.947100000004866,46.44930000000022,17.30529999999999,46.44930000000022
+E2,"N=100,k=5%",full_redownload_bytes,bytes,5,67602,68014,67499,68014
+E2,"N=100,k=5%",full_redownload_requests,count,5,3,3,3,3
+E2,"N=100,k=5%",full_redownload_time,ms,5,21.299999999995634,57.99699999999575,19.380799999999,57.99699999999575
+E2,"N=100,k=5%",bytes_reduction_vs_full,percent,5,89.79062605902548,89.8153321375011,89.62651298537756,89.8153321375011
+E2,"N=100,k=5%",download_bytes_reduction_vs_full,percent,5,91.7228233952183,91.74379249408452,91.56642871157126,91.74379249408452
+E2,"N=100,k=5%",delta_modeled_2g,s,5,3.20864,3.22032,3.20288,3.22032
+E2,"N=100,k=5%",full_modeled_2g,s,5,12.91632,12.98224,12.89984,12.98224
+E2,"N=100,k=5%",delta_modeled_3g,s,5,1.03858,1.0400399999999999,1.03786,1.0400399999999999
+E2,"N=100,k=5%",full_modeled_3g,s,5,2.25204,2.26028,2.24998,2.26028
+E2,"N=100,k=10%",changed_records,count,5,10,10,10,10
+E2,"N=100,k=10%",delta_sync_bytes,bytes,5,10103,10316,10024,10316
+E2,"N=100,k=10%",delta_sync_requests,count,5,3,3,3,3
+E2,"N=100,k=10%",delta_sync_time,ms,5,18.693200000001525,44.9204000000027,17.024600000004284,44.9204000000027
+E2,"N=100,k=10%",full_redownload_bytes,bytes,5,67690,68044,67467,68044
+E2,"N=100,k=10%",full_redownload_requests,count,5,3,3,3,3
+E2,"N=100,k=10%",full_redownload_time,ms,5,45.44129999999859,48.197299999999814,18.375700000004144,48.197299999999814
+E2,"N=100,k=10%",bytes_reduction_vs_full,percent,5,85.02527161427068,85.20573823720409,84.83922168008935,85.20573823720409
+E2,"N=100,k=10%",download_bytes_reduction_vs_full,percent,5,86.87997342473614,87.0557459859282,86.67445063169869,87.0557459859282
+E2,"N=100,k=10%",delta_modeled_2g,s,5,3.71648,3.75056,3.7038399999999996,3.75056
+E2,"N=100,k=10%",full_modeled_2g,s,5,12.9304,12.98704,12.89472,12.98704
+E2,"N=100,k=10%",delta_modeled_3g,s,5,1.1020599999999998,1.10632,1.10048,1.10632
+E2,"N=100,k=10%",full_modeled_3g,s,5,2.2538,2.2608800000000002,2.24934,2.2608800000000002
+E2,"N=1000,k=0%",changed_records,count,5,0,0,0,0
+E2,"N=1000,k=0%",delta_sync_bytes,bytes,5,3764,3764,3764,3764
+E2,"N=1000,k=0%",delta_sync_requests,count,5,3,3,3,3
+E2,"N=1000,k=0%",delta_sync_time,ms,5,16.96799999999348,42.83680000001914,14.868500000011409,42.83680000001914
+E2,"N=1000,k=0%",full_redownload_bytes,bytes,5,655733,656169,654509,656169
+E2,"N=1000,k=0%",full_redownload_requests,count,5,12,12,12,12
+E2,"N=1000,k=0%",full_redownload_time,ms,5,175.2951999999932,205.72940000001108,99.86439999999129,205.72940000001108
+E2,"N=1000,k=0%",bytes_reduction_vs_full,percent,5,99.4259858814487,99.4263672925725,99.4249124152609,99.4263672925725
+E2,"N=1000,k=0%",download_bytes_reduction_vs_full,percent,5,99.6381470047041,99.63838977273952,99.63746372708886,99.63838977273952
+E2,"N=1000,k=0%",delta_modeled_2g,s,5,2.7022399999999998,2.7022399999999998,2.7022399999999998,2.7022399999999998
+E2,"N=1000,k=0%",full_modeled_2g,s,5,113.31727999999997,113.38703999999998,113.12143999999999,113.38703999999998
+E2,"N=1000,k=0%",delta_modeled_3g,s,5,0.9752799999999999,0.9752799999999999,0.9752799999999999,0.9752799999999999
+E2,"N=1000,k=0%",full_modeled_3g,s,5,16.714660000000002,16.72338,16.69018,16.72338
+E2,"N=1000,k=1%",changed_records,count,5,10,10,10,10
+E2,"N=1000,k=1%",delta_sync_bytes,bytes,5,10236,10304,10099,10304
+E2,"N=1000,k=1%",delta_sync_requests,count,5,3,3,3,3
+E2,"N=1000,k=1%",delta_sync_time,ms,5,31.801999999996042,46.28019999999378,16.238799999991897,46.28019999999378
+E2,"N=1000,k=1%",full_redownload_bytes,bytes,5,655617,656196,654556,656196
+E2,"N=1000,k=1%",full_redownload_requests,count,5,12,12,12,12
+E2,"N=1000,k=1%",full_redownload_time,ms,5,111.61689999999362,224.62590000001364,86.8058999999921,224.62590000001364
+E2,"N=1000,k=1%",bytes_reduction_vs_full,percent,5,98.44010021396046,98.46093355908543,98.42733089300228,98.46093355908543
+E2,"N=1000,k=1%",download_bytes_reduction_vs_full,percent,5,98.64255621651398,98.66359737735793,98.63017502290755,98.66359737735793
+E2,"N=1000,k=1%",delta_modeled_2g,s,5,3.7377599999999997,3.74864,3.71584,3.74864
+E2,"N=1000,k=1%",full_modeled_2g,s,5,113.29871999999999,113.39136,113.12895999999999,113.39136
+E2,"N=1000,k=1%",delta_modeled_3g,s,5,1.10472,1.10608,1.10198,1.10608
+E2,"N=1000,k=1%",full_modeled_3g,s,5,16.71234,16.72392,16.69112,16.72392
+E2,"N=1000,k=5%",changed_records,count,5,50,50,50,50
+E2,"N=1000,k=5%",delta_sync_bytes,bytes,5,35703,36129,35301,36129
+E2,"N=1000,k=5%",delta_sync_requests,count,5,3,3,3,3
+E2,"N=1000,k=5%",delta_sync_time,ms,5,41.08030000000144,44.6191000000108,15.60689999999886,44.6191000000108
+E2,"N=1000,k=5%",full_redownload_bytes,bytes,5,655439,655965,654310,655965
+E2,"N=1000,k=5%",full_redownload_requests,count,5,12,12,12,12
+E2,"N=1000,k=5%",full_redownload_time,ms,5,101.60560000000987,207.47989999997662,90.2666999999783,207.47989999997662
+E2,"N=1000,k=5%",bytes_reduction_vs_full,percent,5,94.55281116930789,94.61846287530584,94.48521667455314,94.61846287530584
+E2,"N=1000,k=5%",download_bytes_reduction_vs_full,percent,5,94.71778858522264,94.783943158572,94.6496165417242,94.783943158572
+E2,"N=1000,k=5%",delta_modeled_2g,s,5,7.812480000000001,7.88064,7.74816,7.88064
+E2,"N=1000,k=5%",full_modeled_2g,s,5,113.27024,113.35439999999998,113.08959999999999,113.35439999999998
+E2,"N=1000,k=5%",delta_modeled_3g,s,5,1.61406,1.62258,1.60602,1.62258
+E2,"N=1000,k=5%",full_modeled_3g,s,5,16.70878,16.7193,16.6862,16.7193
+E2,"N=1000,k=10%",changed_records,count,5,100,100,100,100
+E2,"N=1000,k=10%",delta_sync_bytes,bytes,5,67976,68960,67915,68960
+E2,"N=1000,k=10%",delta_sync_requests,count,5,3,3,3,3
+E2,"N=1000,k=10%",delta_sync_time,ms,5,20.31480000000738,64.7786999999953,18.54879999998957,64.7786999999953
+E2,"N=1000,k=10%",full_redownload_bytes,bytes,5,655444,656822,654107,656822
+E2,"N=1000,k=10%",full_redownload_requests,count,5,12,12,12,12
+E2,"N=1000,k=10%",full_redownload_time,ms,5,113.0676000000094,230.28830000001471,90.75420000002487,230.28830000001471
+E2,"N=1000,k=10%",bytes_reduction_vs_full,percent,5,89.62754310285634,89.64688270786267,89.5009606864569,89.64688270786267
+E2,"N=1000,k=10%",download_bytes_reduction_vs_full,percent,5,89.74475119905463,89.76416372166332,89.61667824707466,89.76416372166332
+E2,"N=1000,k=10%",delta_modeled_2g,s,5,12.976159999999998,13.1336,12.966399999999998,13.1336
+E2,"N=1000,k=10%",full_modeled_2g,s,5,113.27103999999999,113.49152,113.05712,113.49152
+E2,"N=1000,k=10%",delta_modeled_3g,s,5,2.25952,2.2792000000000003,2.2583,2.2792000000000003
+E2,"N=1000,k=10%",full_modeled_3g,s,5,16.70888,16.736439999999998,16.68214,16.736439999999998
+E2,"N=5000,k=0%",changed_records,count,5,0,0,0,0
+E2,"N=5000,k=0%",delta_sync_bytes,bytes,5,3764,3764,3764,3764
+E2,"N=5000,k=0%",delta_sync_requests,count,5,3,3,3,3
+E2,"N=5000,k=0%",delta_sync_time,ms,5,39.728899999987334,42.14050000003772,16.46779999998398,42.14050000003772
+E2,"N=5000,k=0%",full_redownload_bytes,bytes,5,3268256,3268438,3260926,3268438
+E2,"N=5000,k=0%",full_redownload_requests,count,5,52,52,52,52
+E2,"N=5000,k=0%",full_redownload_time,ms,5,598.0117999999784,940.6794000000227,415.6847999999882,940.6794000000227
+E2,"N=5000,k=0%",bytes_reduction_vs_full,percent,5,99.88483154318388,99.88483795623475,99.88457266432908,99.88483795623475
+E2,"N=5000,k=0%",download_bytes_reduction_vs_full,percent,5,99.92745744839138,99.92746152374015,99.92729293336815,99.92746152374015
+E2,"N=5000,k=0%",delta_modeled_2g,s,5,2.7022399999999998,2.7022399999999998,2.7022399999999998,2.7022399999999998
+E2,"N=5000,k=0%",full_modeled_2g,s,5,559.32096,559.3500799999999,558.1481600000001,559.3500799999999
+E2,"N=5000,k=0%",delta_modeled_3g,s,5,0.9752799999999999,0.9752799999999999,0.9752799999999999,0.9752799999999999
+E2,"N=5000,k=0%",full_modeled_3g,s,5,80.96511999999998,80.96875999999999,80.81851999999999,80.96875999999999
+E2,"N=5000,k=1%",changed_records,count,5,50,50,50,50
+E2,"N=5000,k=1%",delta_sync_bytes,bytes,5,35814,36144,35640,36144
+E2,"N=5000,k=1%",delta_sync_requests,count,5,3,3,3,3
+E2,"N=5000,k=1%",delta_sync_time,ms,5,41.79889999999432,44.90470000001369,8.70329999999376,44.90470000001369
+E2,"N=5000,k=1%",full_redownload_bytes,bytes,5,3268113,3268383,3260612,3268383
+E2,"N=5000,k=1%",full_redownload_requests,count,5,52,52,52,52
+E2,"N=5000,k=1%",full_redownload_time,ms,5,756.4707000000053,830.4204000000027,360.70939999999246,830.4204000000027
+E2,"N=5000,k=1%",bytes_reduction_vs_full,percent,5,98.9032733732195,98.90946009707152,98.89405151852198,98.90946009707152
+E2,"N=5000,k=1%",download_bytes_reduction_vs_full,percent,5,98.93725977262446,98.9434228333778,98.92787695867742,98.9434228333778
+E2,"N=5000,k=1%",delta_modeled_2g,s,5,7.83024,7.883039999999999,7.8024000000000004,7.883039999999999
+E2,"N=5000,k=1%",full_modeled_2g,s,5,559.2980800000001,559.3412799999999,558.0979200000003,559.3412799999999
+E2,"N=5000,k=1%",delta_modeled_3g,s,5,1.61628,1.6228799999999999,1.6128,1.6228799999999999
+E2,"N=5000,k=1%",full_modeled_3g,s,5,80.96226,80.96766000000001,80.81224,80.96766000000001
+E2,"N=5000,k=5%",changed_records,count,5,250,250,250,250
+E2,"N=5000,k=5%",delta_sync_bytes,bytes,5,166575,167155,165959,167155
+E2,"N=5000,k=5%",delta_sync_requests,count,5,5,5,5,5
+E2,"N=5000,k=5%",delta_sync_time,ms,5,84.77880000000005,103.83819999999832,34.243499999982305,103.83819999999832
+E2,"N=5000,k=5%",full_redownload_bytes,bytes,5,3268094,3268217,3260750,3268217
+E2,"N=5000,k=5%",full_redownload_requests,count,5,52,52,52,52
+E2,"N=5000,k=5%",full_redownload_time,ms,5,618.2134000000078,836.8203999999678,408.7323000000324,836.8203999999678
+E2,"N=5000,k=5%",bytes_reduction_vs_full,percent,5,94.90102649843854,94.91040404814844,94.88531390045341,94.91040404814844
+E2,"N=5000,k=5%",download_bytes_reduction_vs_full,percent,5,94.93946367820692,94.94899708289553,94.9235960189667,94.94899708289553
+E2,"N=5000,k=5%",delta_modeled_2g,s,5,30.152,30.244799999999998,30.05344,30.244799999999998
+E2,"N=5000,k=5%",full_modeled_2g,s,5,559.2950400000001,559.3147199999999,558.12,559.3147199999999
+E2,"N=5000,k=5%",delta_modeled_3g,s,5,4.8315,4.8431,4.81918,4.8431
+E2,"N=5000,k=5%",full_modeled_3g,s,5,80.96188000000002,80.96434000000002,80.81499999999998,80.96434000000002
+E2,"N=5000,k=10%",changed_records,count,5,500,500,500,500
+E2,"N=5000,k=10%",delta_sync_bytes,bytes,5,329715,329907,329388,329907
+E2,"N=5000,k=10%",delta_sync_requests,count,5,7,7,7,7
+E2,"N=5000,k=10%",delta_sync_time,ms,5,58.947099999990314,156.7210999999661,48.854799999971874,156.7210999999661
+E2,"N=5000,k=10%",full_redownload_bytes,bytes,5,3268402,3269209,3261052,3269209
+E2,"N=5000,k=10%",full_redownload_requests,count,5,52,52,52,52
+E2,"N=5000,k=10%",full_redownload_time,ms,5,516.7594999999856,797.3240000000224,404.60759999998845,797.3240000000224
+E2,"N=5000,k=10%",bytes_reduction_vs_full,percent,5,89.91014408221834,89.92228495272572,89.88341798904158,89.92228495272572
+E2,"N=5000,k=10%",download_bytes_reduction_vs_full,percent,5,89.9443008648633,89.95654228584675,89.91740799202049,89.95654228584675
+E2,"N=5000,k=10%",delta_modeled_2g,s,5,57.654399999999995,57.68511999999999,57.60208,57.68511999999999
+E2,"N=5000,k=10%",full_modeled_2g,s,5,559.3443199999999,559.4734399999998,558.16832,559.4734399999998
+E2,"N=5000,k=10%",delta_modeled_3g,s,5,8.694300000000002,8.69814,8.68776,8.69814
+E2,"N=5000,k=10%",full_modeled_3g,s,5,80.96804,80.98418000000002,80.82104000000001,80.98418000000002
+E2,"N=10000,k=0%",changed_records,count,5,0,0,0,0
+E2,"N=10000,k=0%",delta_sync_bytes,bytes,5,3764,3764,3764,3764
+E2,"N=10000,k=0%",delta_sync_requests,count,5,3,3,3,3
+E2,"N=10000,k=0%",delta_sync_time,ms,5,19.494500000029802,21.728299999958836,14.467399999964982,21.728299999958836
+E2,"N=10000,k=0%",full_redownload_bytes,bytes,5,6530105,6534898,6526729,6534898
+E2,"N=10000,k=0%",full_redownload_requests,count,5,102,102,102,102
+E2,"N=10000,k=0%",full_redownload_time,ms,5,4208.222599999979,10539.549099999946,681.7628000000259,10539.549099999946
+E2,"N=10000,k=0%",bytes_reduction_vs_full,percent,5,99.94235927293666,99.94240154934323,99.94232945783409,99.94240154934323
+E2,"N=10000,k=0%",download_bytes_reduction_vs_full,percent,5,99.96369662302898,99.96372348341005,99.96367767974873,99.96372348341005
+E2,"N=10000,k=0%",delta_modeled_2g,s,5,2.7022399999999998,2.7022399999999998,2.7022399999999998,2.7022399999999998
+E2,"N=10000,k=0%",full_modeled_2g,s,5,1116.2167999999992,1116.98368,1115.6766399999995,1116.98368
+E2,"N=10000,k=0%",delta_modeled_3g,s,5,0.9752799999999999,0.9752799999999999,0.9752799999999999,0.9752799999999999
+E2,"N=10000,k=0%",full_modeled_3g,s,5,161.20209999999994,161.29796000000002,161.13458000000006,161.29796000000002
+E2,"N=10000,k=1%",changed_records,count,5,100,100,100,100
+E2,"N=10000,k=1%",delta_sync_bytes,bytes,5,67714,68325,66954,68325
+E2,"N=10000,k=1%",delta_sync_requests,count,5,3,3,3,3
+E2,"N=10000,k=1%",delta_sync_time,ms,5,24.443900000071153,45.66039999999339,21.159700000076555,45.66039999999339
+E2,"N=10000,k=1%",full_redownload_bytes,bytes,5,6530589,6535269,6526333,6535269
+E2,"N=10000,k=1%",full_redownload_requests,count,5,102,102,102,102
+E2,"N=10000,k=1%",full_redownload_time,ms,5,3010.5418000000063,15163.636599999969,1258.052399999986,15163.636599999969
+E2,"N=10000,k=1%",bytes_reduction_vs_full,percent,5,98.9624495103146,98.97481518683432,98.95367630596358,98.97481518683432
+E2,"N=10000,k=1%",download_bytes_reduction_vs_full,percent,5,98.97518415384295,98.98764944682164,98.96632663528358,98.98764944682164
+E2,"N=10000,k=1%",delta_modeled_2g,s,5,12.934239999999999,13.031999999999998,12.812639999999998,13.031999999999998
+E2,"N=10000,k=1%",full_modeled_2g,s,5,1116.29424,1117.0430399999998,1115.61328,1117.0430399999998
+E2,"N=10000,k=1%",delta_modeled_3g,s,5,2.25428,2.2664999999999997,2.23908,2.2664999999999997
+E2,"N=10000,k=1%",full_modeled_3g,s,5,161.21177999999986,161.30537999999999,161.12666000000004,161.30537999999999
+E2,"N=10000,k=5%",changed_records,count,5,500,500,500,500
+E2,"N=10000,k=5%",delta_sync_bytes,bytes,5,329676,330972,328948,330972
+E2,"N=10000,k=5%",delta_sync_requests,count,5,7,7,7,7
+E2,"N=10000,k=5%",delta_sync_time,ms,5,56.025699999998324,80.13850000000093,52.15870000002906,80.13850000000093
+E2,"N=10000,k=5%",full_redownload_bytes,bytes,5,6531267,6535693,6527007,6535693
+E2,"N=10000,k=5%",full_redownload_requests,count,5,102,102,102,102
+E2,"N=10000,k=5%",full_redownload_time,ms,5,7901.959799999953,14073.140300000086,2472.7174999999115,14073.140300000086
+E2,"N=10000,k=5%",bytes_reduction_vs_full,percent,5,94.95234232500371,94.96020151349616,94.93593104816888,94.96020151349616
+E2,"N=10000,k=5%",download_bytes_reduction_vs_full,percent,5,94.96993461467947,94.97787447514571,94.95336724385555,94.97787447514571
+E2,"N=10000,k=5%",delta_modeled_2g,s,5,57.64815999999999,57.85552,57.531679999999994,57.85552
+E2,"N=10000,k=5%",full_modeled_2g,s,5,1116.40272,1117.1108799999995,1115.7211199999997,1117.1108799999995
+E2,"N=10000,k=5%",delta_modeled_3g,s,5,8.69352,8.71944,8.67896,8.71944
+E2,"N=10000,k=5%",full_modeled_3g,s,5,161.22534000000002,161.31386000000003,161.14014,161.31386000000003
+E2,"N=10000,k=10%",changed_records,count,5,1000,1000,1000,1000
+E2,"N=10000,k=10%",delta_sync_bytes,bytes,5,658110,658781,654551,658781
+E2,"N=10000,k=10%",delta_sync_requests,count,5,12,12,12,12
+E2,"N=10000,k=10%",delta_sync_time,ms,5,117.87049999996088,159.13329999998678,88.18330000003334,159.13329999998678
+E2,"N=10000,k=10%",full_redownload_bytes,bytes,5,6532101,6537588,6528545,6537588
+E2,"N=10000,k=10%",full_redownload_requests,count,5,102,102,102,102
+E2,"N=10000,k=10%",full_redownload_time,ms,5,6835.027299999958,9489.692500000005,2449.7682000000495,9489.692500000005
+E2,"N=10000,k=10%",bytes_reduction_vs_full,percent,5,89.92396167787363,89.97468364512012,89.9194996741234,89.97468364512012
+E2,"N=10000,k=10%",download_bytes_reduction_vs_full,percent,5,89.94749678891368,89.9986758554368,89.943008501519,89.9986758554368
+E2,"N=10000,k=10%",delta_modeled_2g,s,5,113.6976,113.80496,113.12816000000001,113.80496
+E2,"N=10000,k=10%",full_modeled_2g,s,5,1116.5361600000003,1117.4140800000007,1115.9672000000005,1117.4140800000007
+E2,"N=10000,k=10%",delta_modeled_3g,s,5,16.7622,16.77562,16.69102,16.77562
+E2,"N=10000,k=10%",full_modeled_3g,s,5,161.24202000000002,161.35175999999993,161.17089999999996,161.35175999999993
+E3,"D=2,serialized",pushes,count,5,746,757,729,757
+E3,"D=2,serialized",conflicts_detected,count,5,76,78,67,78
+E3,"D=2,serialized",conflicts_expected_oracle,count,5,76,78,67,78
+E3,"D=2,serialized",oracle_mismatches,count,5,0,0,0,0
+E3,"D=2,serialized",lost_updates,count,5,0,0,0,0
+E3,"D=2,serialized",version_regressions,count,5,0,0,0,0
+E3,"D=2,serialized",duplicate_deliveries,count,5,0,0,0,0
+E3,"D=2,serialized",final_state_mismatches,count,5,0,0,0,0
+E3,"D=2,serialized",max_concurrent_syncs,count,5,1,1,1,1
+E3,"D=2,serialized",edits_while_own_sync_in_flight,count,5,0,0,0,0
+E3,"D=2,concurrent",pushes,count,5,751,786,746,786
+E3,"D=2,concurrent",conflicts_detected,count,5,78,83,74,83
+E3,"D=2,concurrent",conflicts_expected_oracle,count,5,78,83,74,83
+E3,"D=2,concurrent",oracle_mismatches,count,5,0,0,0,0
+E3,"D=2,concurrent",lost_updates,count,5,0,0,0,0
+E3,"D=2,concurrent",version_regressions,count,5,0,0,0,0
+E3,"D=2,concurrent",duplicate_deliveries,count,5,0,0,0,0
+E3,"D=2,concurrent",final_state_mismatches,count,5,0,0,0,0
+E3,"D=2,concurrent",max_concurrent_syncs,count,5,2,2,2,2
+E3,"D=2,concurrent",edits_while_own_sync_in_flight,count,5,17,27,14,27
+E3,"D=5,serialized",pushes,count,5,751,776,745,776
+E3,"D=5,serialized",conflicts_detected,count,5,218,226,196,226
+E3,"D=5,serialized",conflicts_expected_oracle,count,5,218,226,196,226
+E3,"D=5,serialized",oracle_mismatches,count,5,0,0,0,0
+E3,"D=5,serialized",lost_updates,count,5,0,0,0,0
+E3,"D=5,serialized",version_regressions,count,5,0,0,0,0
+E3,"D=5,serialized",duplicate_deliveries,count,5,0,0,0,0
+E3,"D=5,serialized",final_state_mismatches,count,5,0,0,0,0
+E3,"D=5,serialized",max_concurrent_syncs,count,5,1,1,1,1
+E3,"D=5,serialized",edits_while_own_sync_in_flight,count,5,0,0,0,0
+E3,"D=5,concurrent",pushes,count,5,742,750,733,750
+E3,"D=5,concurrent",conflicts_detected,count,5,218,238,202,238
+E3,"D=5,concurrent",conflicts_expected_oracle,count,5,218,238,202,238
+E3,"D=5,concurrent",oracle_mismatches,count,5,0,0,0,0
+E3,"D=5,concurrent",lost_updates,count,5,0,0,0,0
+E3,"D=5,concurrent",version_regressions,count,5,0,0,0,0
+E3,"D=5,concurrent",duplicate_deliveries,count,5,0,0,0,0
+E3,"D=5,concurrent",final_state_mismatches,count,5,0,0,0,0
+E3,"D=5,concurrent",max_concurrent_syncs,count,5,5,5,5,5
+E3,"D=5,concurrent",edits_while_own_sync_in_flight,count,5,7,9,6,9
+E3,"D=10,serialized",pushes,count,5,757,761,736,761
+E3,"D=10,serialized",conflicts_detected,count,5,306,325,267,325
+E3,"D=10,serialized",conflicts_expected_oracle,count,5,306,325,267,325
+E3,"D=10,serialized",oracle_mismatches,count,5,0,0,0,0
+E3,"D=10,serialized",lost_updates,count,5,0,0,0,0
+E3,"D=10,serialized",version_regressions,count,5,0,0,0,0
+E3,"D=10,serialized",duplicate_deliveries,count,5,0,0,0,0
+E3,"D=10,serialized",final_state_mismatches,count,5,0,0,0,0
+E3,"D=10,serialized",max_concurrent_syncs,count,5,1,1,1,1
+E3,"D=10,serialized",edits_while_own_sync_in_flight,count,5,0,0,0,0
+E3,"D=10,concurrent",pushes,count,5,739,762,734,762
+E3,"D=10,concurrent",conflicts_detected,count,5,305,317,296,317
+E3,"D=10,concurrent",conflicts_expected_oracle,count,5,305,317,296,317
+E3,"D=10,concurrent",oracle_mismatches,count,5,0,0,0,0
+E3,"D=10,concurrent",lost_updates,count,5,0,0,0,0
+E3,"D=10,concurrent",version_regressions,count,5,0,0,0,0
+E3,"D=10,concurrent",duplicate_deliveries,count,5,0,0,0,0
+E3,"D=10,concurrent",final_state_mismatches,count,5,0,0,0,0
+E3,"D=10,concurrent",max_concurrent_syncs,count,5,7,8,7,8
+E3,"D=10,concurrent",edits_while_own_sync_in_flight,count,5,3,6,1,6
+E4,offset=−24 h,records_on_server,count,5,500,500,500,500
+E4,offset=−24 h,setu_missed,count,5,0,0,0,0
+E4,offset=−24 h,naive_missed,count,5,0,0,0,0
+E4,offset=−24 h,setu_rows_delivered,count,5,543,547,539,547
+E4,offset=−24 h,naive_rows_delivered,count,5,5548,6128,5254,6128
+E4,offset=−24 h,setu_redundant_rows,count,5,0,0,0,0
+E4,offset=−24 h,naive_redundant_rows,count,5,5008,5584,4712,5584
+E4,offset=−24 h,setu_bytes_down,bytes,5,431763,438656,420921,438656
+E4,offset=−24 h,naive_bytes_down,bytes,5,3673701,4047061,3454435,4047061
+E4,offset=−24 h,setu_syncs,count,5,35,40,32,40
+E4,offset=−24 h,naive_syncs,count,5,33,35,32,35
+E4,offset=−10 min,records_on_server,count,5,500,500,500,500
+E4,offset=−10 min,setu_missed,count,5,0,0,0,0
+E4,offset=−10 min,naive_missed,count,5,0,0,0,0
+E4,offset=−10 min,setu_rows_delivered,count,5,548,560,543,560
+E4,offset=−10 min,naive_rows_delivered,count,5,6271,8166,4371,8166
+E4,offset=−10 min,setu_redundant_rows,count,5,0,0,0,0
+E4,offset=−10 min,naive_redundant_rows,count,5,5712,7606,3824,7606
+E4,offset=−10 min,setu_bytes_down,bytes,5,431450,469959,427217,469959
+E4,offset=−10 min,naive_bytes_down,bytes,5,4127403,5369390,2872544,5369390
+E4,offset=−10 min,setu_syncs,count,5,35,47,33,47
+E4,offset=−10 min,naive_syncs,count,5,36,42,28,42
+E4,offset=0,records_on_server,count,5,500,500,500,500
+E4,offset=0,setu_missed,count,5,0,0,0,0
+E4,offset=0,naive_missed,count,5,0,0,0,0
+E4,offset=0,setu_rows_delivered,count,5,552,557,542,557
+E4,offset=0,naive_rows_delivered,count,5,590,593,562,593
+E4,offset=0,setu_redundant_rows,count,5,0,0,0,0
+E4,offset=0,naive_redundant_rows,count,5,34,40,21,40
+E4,offset=0,setu_bytes_down,bytes,5,447001,460642,436601,460642
+E4,offset=0,naive_bytes_down,bytes,5,477803,486130,442525,486130
+E4,offset=0,setu_syncs,count,5,40,45,38,45
+E4,offset=0,naive_syncs,count,5,44,46,35,46
+E4,offset=+10 min,records_on_server,count,5,500,500,500,500
+E4,offset=+10 min,setu_missed,count,5,0,0,0,0
+E4,offset=+10 min,naive_missed,count,5,500,500,500,500
+E4,offset=+10 min,setu_rows_delivered,count,5,550,563,546,563
+E4,offset=+10 min,naive_rows_delivered,count,5,0,0,0,0
+E4,offset=+10 min,setu_redundant_rows,count,5,0,0,0,0
+E4,offset=+10 min,naive_redundant_rows,count,5,0,0,0,0
+E4,offset=+10 min,setu_bytes_down,bytes,5,457475,489028,450290,489028
+E4,offset=+10 min,naive_bytes_down,bytes,5,108100,110450,103400,110450
+E4,offset=+10 min,setu_syncs,count,5,44,54,43,54
+E4,offset=+10 min,naive_syncs,count,5,46,47,44,47
+E4,offset=+24 h,records_on_server,count,5,500,500,500,500
+E4,offset=+24 h,setu_missed,count,5,0,0,0,0
+E4,offset=+24 h,naive_missed,count,5,500,500,500,500
+E4,offset=+24 h,setu_rows_delivered,count,5,548,559,545,559
+E4,offset=+24 h,naive_rows_delivered,count,5,0,0,0,0
+E4,offset=+24 h,setu_redundant_rows,count,5,0,0,0,0
+E4,offset=+24 h,naive_redundant_rows,count,5,0,0,0,0
+E4,offset=+24 h,setu_bytes_down,bytes,5,450384,465410,436770,465410
+E4,offset=+24 h,naive_bytes_down,bytes,5,98700,110450,91650,110450
+E4,offset=+24 h,setu_syncs,count,5,42,47,37,47
+E4,offset=+24 h,naive_syncs,count,5,42,47,39,47
+E5,"M=25,setu,page=7",pages,count,5,4,4,4,4
+E5,"M=25,setu,page=7",rows_delivered,count,5,25,25,25,25
+E5,"M=25,setu,page=7",duplicates,count,5,0,0,0,0
+E5,"M=25,setu,page=7",missed,count,5,0,0,0,0
+E5,"M=25,setu,page=100",pages,count,5,1,1,1,1
+E5,"M=25,setu,page=100",rows_delivered,count,5,25,25,25,25
+E5,"M=25,setu,page=100",duplicates,count,5,0,0,0,0
+E5,"M=25,setu,page=100",missed,count,5,0,0,0,0
+E5,"M=25,setu,page=500",pages,count,5,1,1,1,1
+E5,"M=25,setu,page=500",rows_delivered,count,5,25,25,25,25
+E5,"M=25,setu,page=500",duplicates,count,5,0,0,0,0
+E5,"M=25,setu,page=500",missed,count,5,0,0,0,0
+E5,"M=25,naive,page=100",pages,count,5,1,1,1,1
+E5,"M=25,naive,page=100",rows_delivered,count,5,25,25,25,25
+E5,"M=25,naive,page=100",duplicates,count,5,0,0,0,0
+E5,"M=25,naive,page=100",missed,count,5,0,0,0,0
+E5,"M=250,setu,page=7",pages,count,5,36,36,36,36
+E5,"M=250,setu,page=7",rows_delivered,count,5,250,250,250,250
+E5,"M=250,setu,page=7",duplicates,count,5,0,0,0,0
+E5,"M=250,setu,page=7",missed,count,5,0,0,0,0
+E5,"M=250,setu,page=100",pages,count,5,3,3,3,3
+E5,"M=250,setu,page=100",rows_delivered,count,5,250,250,250,250
+E5,"M=250,setu,page=100",duplicates,count,5,0,0,0,0
+E5,"M=250,setu,page=100",missed,count,5,0,0,0,0
+E5,"M=250,setu,page=500",pages,count,5,1,1,1,1
+E5,"M=250,setu,page=500",rows_delivered,count,5,250,250,250,250
+E5,"M=250,setu,page=500",duplicates,count,5,0,0,0,0
+E5,"M=250,setu,page=500",missed,count,5,0,0,0,0
+E5,"M=250,naive,page=100",pages,count,5,2,2,2,2
+E5,"M=250,naive,page=100",rows_delivered,count,5,100,100,100,100
+E5,"M=250,naive,page=100",duplicates,count,5,0,0,0,0
+E5,"M=250,naive,page=100",missed,count,5,150,150,150,150
+E5,"M=2500,setu,page=7",pages,count,5,358,358,358,358
+E5,"M=2500,setu,page=7",rows_delivered,count,5,2500,2500,2500,2500
+E5,"M=2500,setu,page=7",duplicates,count,5,0,0,0,0
+E5,"M=2500,setu,page=7",missed,count,5,0,0,0,0
+E5,"M=2500,setu,page=100",pages,count,5,25,25,25,25
+E5,"M=2500,setu,page=100",rows_delivered,count,5,2500,2500,2500,2500
+E5,"M=2500,setu,page=100",duplicates,count,5,0,0,0,0
+E5,"M=2500,setu,page=100",missed,count,5,0,0,0,0
+E5,"M=2500,setu,page=500",pages,count,5,5,5,5,5
+E5,"M=2500,setu,page=500",rows_delivered,count,5,2500,2500,2500,2500
+E5,"M=2500,setu,page=500",duplicates,count,5,0,0,0,0
+E5,"M=2500,setu,page=500",missed,count,5,0,0,0,0
+E5,"M=2500,naive,page=100",pages,count,5,2,2,2,2
+E5,"M=2500,naive,page=100",rows_delivered,count,5,100,100,100,100
+E5,"M=2500,naive,page=100",duplicates,count,5,0,0,0,0
+E5,"M=2500,naive,page=100",missed,count,5,2400,2400,2400,2400
+E6,"k=1,kept_server",push_to_filed,ms,5,9.3707000000868,12.39670000015758,8.183100000023842,12.39670000015758
+E6,"k=1,kept_server",push_to_visible_in_queue,ms,5,13.731499999994412,22.32160000014119,12.844499999890104,22.32160000014119
+E6,"k=1,kept_server",resolve_all,ms,5,10.690599999856204,13.625599999912083,10.253800000064075,13.625599999912083
+E6,"k=1,kept_server",resolve_to_converged,ms,5,1124.9579000000376,1136.9766999999993,1092.3256999999285,1136.9766999999993
+E6,"k=1,kept_server",convergence_syncs,count,5,10,10,10,10
+E6,"k=1,kept_server",convergence_bytes,bytes,5,40794,40961,40611,40961
+E6,"k=1,kept_client",push_to_filed,ms,5,25.40070000011474,30.656500000040978,10.259700000053272,30.656500000040978
+E6,"k=1,kept_client",push_to_visible_in_queue,ms,5,36.731400000164285,42.178300000028685,15.064199999906123,42.178300000028685
+E6,"k=1,kept_client",resolve_all,ms,5,29.128000000026077,35.85409999988042,12.364000000059605,35.85409999988042
+E6,"k=1,kept_client",resolve_to_converged,ms,5,1244.154700000072,1259.563199999975,1118.1579999998212,1259.563199999975
+E6,"k=1,kept_client",convergence_syncs,count,5,10,10,10,10
+E6,"k=1,kept_client",convergence_bytes,bytes,5,42068,42586,41812,42586
+E6,"k=1,merged",push_to_filed,ms,5,24.867599999997765,26.48120000003837,7.729000000050291,26.48120000003837
+E6,"k=1,merged",push_to_visible_in_queue,ms,5,36.22549999994226,37.73450000002049,10.996299999998882,37.73450000002049
+E6,"k=1,merged",resolve_all,ms,5,32.29899999988265,33.74890000000596,10.965599999995902,33.74890000000596
+E6,"k=1,merged",resolve_to_converged,ms,5,1197.4765999999363,1258.7417999999598,1109.0745999999344,1258.7417999999598
+E6,"k=1,merged",convergence_syncs,count,5,10,10,10,10
+E6,"k=1,merged",convergence_bytes,bytes,5,41874,42316,41598,42316
+E6,"k=50,kept_server",push_to_filed,ms,5,399.7080000001006,621.7967000000644,211.88309999997728,621.7967000000644
+E6,"k=50,kept_server",push_to_visible_in_queue,ms,5,410.86630000011064,629.5287999999709,219.70109999994747,629.5287999999709
+E6,"k=50,kept_server",resolve_all,ms,5,647.0302000001539,916.403299999889,478.86590000009164,916.403299999889
+E6,"k=50,kept_server",resolve_to_converged,ms,5,1211.7905000001192,1279.6137999999337,1121.7313999999315,1279.6137999999337
+E6,"k=50,kept_server",convergence_syncs,count,5,10,10,10,10
+E6,"k=50,kept_server",convergence_bytes,bytes,5,196261,197834,183889,197834
+E6,"k=50,kept_client",push_to_filed,ms,5,290.7298999999184,504.31220000004396,242.7164000000339,504.31220000004396
+E6,"k=50,kept_client",push_to_visible_in_queue,ms,5,312.50949999992736,514.3003000000026,253.58700000005774,514.3003000000026
+E6,"k=50,kept_client",resolve_all,ms,5,565.9417000000831,957.7487000001129,510.5408999999054,957.7487000001129
+E6,"k=50,kept_client",resolve_to_converged,ms,5,1111.1755999999586,1294.0677000000142,1100.908800000092,1294.0677000000142
+E6,"k=50,kept_client",convergence_syncs,count,5,10,10,10,10
+E6,"k=50,kept_client",convergence_bytes,bytes,5,253096,254256,251956,254256
+E6,"k=50,merged",push_to_filed,ms,5,480.2705000001006,585.4735000000801,194.95530000003055,585.4735000000801
+E6,"k=50,merged",push_to_visible_in_queue,ms,5,508.2916999999434,611.0778000000864,205.97909999988042,611.0778000000864
+E6,"k=50,merged",resolve_all,ms,5,1098.9738000000361,1151.403999999864,493.12650000001304,1151.403999999864
+E6,"k=50,merged",resolve_to_converged,ms,5,1252.7595999999903,1289.8989999999758,1114.8280999998096,1289.8989999999758
+E6,"k=50,merged",convergence_syncs,count,5,10,10,10,10
+E6,"k=50,merged",convergence_bytes,bytes,5,252452,256132,251094,256132
+E7,production build,precache_files,count,5,9,9,9,9
+E7,production build,precache_raw,bytes,5,445201,445201,445201,445201
+E7,production build,precache_gzip_modeled,bytes,5,145792,145792,145792,145792
+E7,production build,sw_and_runtime_raw,bytes,5,16968,16968,16968,16968
+E7,production build,sw_and_runtime_gzip_modeled,bytes,5,6248,6248,6248,6248
+E7,production build,build_time,ms,5,6768.24990000017,8972.435599999968,6584.094199999701,8972.435599999968

@@ -8,6 +8,7 @@ import {
   ageSeconds,
   assembleAreas,
   bucketVisits,
+  emptyReviewCounts,
   emptyVisitCounts,
   followUpGroups,
   isCalendarDate,
@@ -236,7 +237,34 @@ describe("assembleAreas", () => {
       changedLast7Days: 4,
       openConflicts: 3,
       visits: { overdue: 3, today: 1, next7Days: 1, later: 1 },
+      // No review counts given: every row's are zero, and so is the total.
+      reviews: emptyReviewCounts(),
     });
+  });
+
+  test("review counts land on their area and sum into the totals", () => {
+    const { rows, totals } = assembleAreas({
+      areas,
+      recordCounts: [
+        { areaId: WADGAON, households: 5, createdLast7Days: 0, changedLast7Days: 0 },
+        { areaId: null, households: 2, createdLast7Days: 0, changedLast7Days: 0 },
+      ],
+      conflictCounts: [],
+      visits: new Map(),
+      // As MySQL's SUM returns them: decimal strings, or NULL for a group with
+      // no rows of that status.
+      reviewCounts: [
+        { areaId: WADGAON, pending: "2", approved: "2", rejected: "1" },
+        { areaId: null, pending: "1", approved: null, rejected: "1" },
+      ],
+    });
+    const byName = Object.fromEntries(rows.map((row) => [row.name, row.reviews]));
+    assert.deepEqual(byName, {
+      Shirur: { pending: 0, approved: 0, rejected: 0 },
+      Wadgaon: { pending: 2, approved: 2, rejected: 1 },
+      [NO_AREA_NAME]: { pending: 1, approved: 0, rejected: 1 },
+    });
+    assert.deepEqual(totals.reviews, { pending: 3, approved: 2, rejected: 2 });
   });
 });
 

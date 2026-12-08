@@ -90,6 +90,22 @@ const ACTOR_COLUMNS = [
   { header: "Last changed by", name: "updatedByName" },
 ];
 
+// The supervisor's review of the version each row holds — the rule in
+// reviews/reviewRules.js, read through reviews/reviewSql.js like the queue and
+// the dashboard. Headers in the file's own style; the remarks are typed text
+// and go through the same formula guard as every other string.
+const REVIEW_COLUMNS = [
+  { header: "Review status", name: "reviewStatus" },
+  { header: "Review remarks", name: "reviewRemarks" },
+];
+
+// Words for a spreadsheet reader, matching what the app's badges say.
+export const REVIEW_STATUS_LABEL = Object.freeze({
+  pending: "Pending review",
+  approved: "Approved",
+  rejected: "Rejected",
+});
+
 // A location answer is { lat, lng, accuracyM, capturedAt }. Three columns, so
 // each is a number a spreadsheet or a GIS tool can use as it is. capturedAt is
 // left out: it is the phone's clock, not the server's, and the record's own
@@ -123,6 +139,7 @@ export function buildColumns(definitions, { includeDeleted = false } = {}) {
     ...META_COLUMNS,
     ...(includeDeleted ? [DELETED_COLUMN] : []),
     ...ACTOR_COLUMNS,
+    ...REVIEW_COLUMNS,
   ].map((column) => ({ ...column, source: "meta" }));
 
   const newestFirst = [...(definitions ?? [])].sort((a, b) => b.version - a.version);
@@ -202,11 +219,18 @@ function fieldCell(column, payload) {
  * Times arrive as epoch milliseconds (MySQL's UNIX_TIMESTAMP of the server's
  * own columns) and are written as ISO 8601 in `timeZone` with its offset.
  *
+ * The review columns are left empty on a deleted record. Deletion is itself a
+ * new version nobody reviewed, so the rule would call almost every tombstone
+ * "Pending review" — and a deleted household is never in the queue, so that
+ * would be a promise nobody keeps.
+ *
  * @param {object} record  { id, areaName, formVersion, createdAtMs, updatedAtMs,
- *                           deletedAtMs, createdByName, updatedByName, payload }
+ *                           deletedAtMs, createdByName, updatedByName,
+ *                           reviewStatus, reviewRemarks, payload }
  */
 export function flattenRecord(record, columns, { timeZone }) {
   const time = (ms) => (ms === null || ms === undefined ? null : isoInZone(ms, timeZone));
+  const live = record.deletedAtMs === null || record.deletedAtMs === undefined;
   const meta = {
     id: record.id,
     // Empty for a record with no area, and for "not recorded" last editors
@@ -218,6 +242,9 @@ export function flattenRecord(record, columns, { timeZone }) {
     deletedAt: time(record.deletedAtMs),
     createdByName: record.createdByName ?? null,
     updatedByName: record.updatedByName ?? null,
+    reviewStatus: live ? (REVIEW_STATUS_LABEL[record.reviewStatus] ?? null) : null,
+    // Null for an approval given without remarks: an empty cell, not "".
+    reviewRemarks: live ? (record.reviewRemarks ?? null) : null,
   };
 
   return columns.map((column) =>

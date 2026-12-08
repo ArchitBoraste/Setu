@@ -3,8 +3,9 @@ import { seedDemoData } from "./demoData.js";
 
 // `npm run demo:reset`: back to a clean demo between rehearsals.
 //
-// Deletes every collected record, every conflict and every refresh token — in
-// every organisation in this database, not only the demo one — and then runs
+// Deletes every collected record, every conflict, every review and every
+// refresh token — in every organisation in this database, not only the demo
+// one — and then runs
 // the seed. Users, organisations, areas and form definitions are kept (the seed
 // makes sure the demo ones are right, and that household_survey version 1 is
 // published).
@@ -27,8 +28,11 @@ async function main() {
   try {
     await conn.beginTransaction();
 
-    // Conflicts first: they reference records with a RESTRICT foreign key.
+    // Conflicts and reviews first: both reference records with a RESTRICT
+    // foreign key. A review left behind would also be delivered by the sync
+    // feed about a record id that no longer exists anywhere.
     const [conflicts] = await conn.query(`DELETE FROM record_conflicts`);
+    const [reviews] = await conn.query(`DELETE FROM record_reviews`);
     const [records] = await conn.query(`DELETE FROM records`);
     // Every device has to sign in again after a reset. Old sessions would
     // otherwise keep syncing phones whose copies no longer exist here.
@@ -39,7 +43,8 @@ async function main() {
 
     console.log(
       `Wiped database "${process.env.DB_NAME}": ${records.affectedRows} records, ` +
-        `${conflicts.affectedRows} conflicts, ${tokens.affectedRows} refresh tokens.`
+        `${conflicts.affectedRows} conflicts, ${reviews.affectedRows} reviews, ` +
+        `${tokens.affectedRows} refresh tokens.`
     );
     for (const line of lines) console.log(line);
     console.log(

@@ -20,17 +20,26 @@ import {
   releaseLegacyDeletionLock,
   windowStart,
 } from "./pullRules.js";
+import {
+  REVIEW_DECISION,
+  isNewerReview,
+  rejectionsToAnnounce,
+  toStoredReview,
+} from "../reviews/reviewRules.js";
 
 // The only file in client/src that talks to the server about records. Capture
 // writes to IndexedDB and returns; this moves what is there to the server on its
 // own schedule, and nothing on the capture path waits for it.
 //
 // A full sync is pushPending() then pullChanges(), in that order, and the reason
-// is written out at the call site in executeSync().
+// is written out at the call site in executeSync(). pullChanges() reads three
+// feeds over one window — resolutions, reviews, then records — and only then
+// moves the cursor.
 
 const PUSH_PATH = "/api/sync/push";
 const PULL_PATH = "/api/sync/pull";
 const RESOLUTIONS_PATH = "/api/sync/resolutions";
+const REVIEWS_PATH = "/api/sync/reviews";
 
 // Well under the server's 200 cap. Smaller batches finish inside the short
 // connectivity windows a field phone actually gets, and a dropped response costs
@@ -76,13 +85,14 @@ const PULL_PAGE_SIZE = 100;
  * { until, scope }; see THE CURSOR AND THE SCOPE IT WAS ADVANCED IN in
  * pullRules.js for how the server uses it and why it is not keyed by area.
  *
- * One cursor covers BOTH halves of a sync, records and resolutions, and that is
- * deliberate rather than an omission. Both are read over one closed window and
- * the cursor moves once, after both have been applied. Two cursors could advance
- * separately — records past a window whose resolutions failed — which is the
- * exact "moved past something never delivered" failure this key exists to end.
+ * One cursor covers EVERY feed of a sync — resolutions, reviews and records —
+ * and that is deliberate rather than an omission. All three are read over one
+ * closed window and the cursor moves once, after all three have been applied.
+ * Separate cursors could advance separately — records past a window whose
+ * resolutions or reviews failed — which is the exact "moved past something
+ * never delivered" failure this key exists to end.
  *
- * Written ONLY after the final page of both halves has been applied. Signing out
+ * Written ONLY after the final page of every feed has been applied. Signing out
  * keeps it, so a worker returning to a shared phone resumes where they left off;
  * removeAccountFromDevice() clears the whole meta table, cursors included.
  */
@@ -438,6 +448,18 @@ function resolutionPageWithRetry({ since, scope, until, after, limit }) {
   return getWithRetry(RESOLUTIONS_PATH, params);
 }
 
+// And a position in reviewed_at, under a third name. No deviceId: a review is
+// written by a supervisor's request, never by a device, so there is nothing of
+// this phone's to leave out.
+function reviewPageWithRetry({ since, scope, until, after, limit }) {
+  const params = windowParams({ since, scope, until, limit });
+  if (after) {
+    params.set("afterReviewedAt", after.reviewedAt);
+    params.set("afterId", after.id);
+  }
+  return getWithRetry(REVIEWS_PATH, params);
+}
+
 /**
  * The server's copy, shaped for the local store.
  *
@@ -731,9 +753,9 @@ async function adoptServedArea(user, served) {
  * Walks the resolutions feed over one closed window, and returns that window's
  * upper edge and the scope it was served in, for the record pull to reuse.
  *
- * It goes first, so it is the half that fixes the edge: its first page's
- * serverTime becomes `until` for every page of both feeds, and one sync reads
- * one interval across the pair. The first page's scope is likewise the scope of
+ * It goes first, so it is the feed that fixes the edge: its first page's
+ * serverTime becomes `until` for every page of all three feeds, and one sync
+ * reads one interval across them. The first page's scope is likewise the scope of
  * the whole sync; a later page served in another one means the user was moved
  * mid-sync, and the sync stops with the cursor unmoved.
  */
@@ -772,6 +794,110 @@ async function pullResolutions(user, summary, { since, scope, deviceId }) {
 
   summary.resolutionPages = pages;
   return { until, served, user: current };
+}
+
+/**
+ * Applies one page of reviews, in one Dexie transaction.
+ *
+ * Only the reviews table is written. A review never changes a record — on the
+ * server or here — so nothing in this function can touch a household's
+ * answers, its version or its place in the push queue, whatever a response
+ * says. The record and its review meet only on screen (reviewBadge).
+ *
+ * The newest review per record wins and anything older is ignored (see
+ * isNewerReview), which is what makes a replayed window harmless: a full pull
+ * from the epoch delivers every review again, and every one that is already
+ * here, or already superseded here, changes nothing. That holds across users
+ * on a shared phone too, since the newest decision about a record is the same
+ * news whoever's sync brought it.
+ *
+ * `rejected` collects the records a rejection was stored for, so the sync can
+ * say afterwards how many need fixing — once the record pages have landed and
+ * it can tell which of them the worker has not already fixed.
+ */
+async function applyReviews(reviews, summary, rejected) {
+  if (reviews.length === 0) return;
+
+  await db.transaction("rw", db.reviews, async () => {
+    for (const wire of reviews) {
+      // Without these the review cannot be ordered or keyed, and storing it
+      // would only give a later, well-formed one something odd to beat.
+      if (
+        typeof wire?.recordId !== "string" ||
+        typeof wire.reviewId !== "string" ||
+        typeof wire.reviewedAt !== "string"
+      ) {
+        continue;
+      }
+
+      const stored = await db.reviews.get(wire.recordId);
+      if (!isNewerReview(wire, stored ?? null)) continue;
+
+      await db.reviews.put(toStoredReview(wire));
+      summary.reviewsReceived += 1;
+      if (wire.decision === REVIEW_DECISION.REJECTED) rejected.add(wire.recordId);
+    }
+  });
+}
+
+/**
+ * Walks the reviews feed over the window the resolutions feed fixed: the same
+ * since, scope and until, so it reads exactly the interval the other two read
+ * and the one cursor stays honest for all three.
+ *
+ * Between resolutions and records, and the order costs nothing either way —
+ * reviews go to their own table and no decision here reads record state. Before
+ * the record pages so that the small, important news lands first: on a link
+ * that dies partway through a village's worth of records, the worker has still
+ * been told what was sent back, and the unmoved cursor brings the rest next
+ * time.
+ *
+ * Returns the ids of the records a rejection was stored for.
+ */
+async function pullReviews(summary, { since, scope, until, servedScope }) {
+  const rejected = new Set();
+  let after = null;
+  let pages = 0;
+
+  for (;;) {
+    const page = await reviewPageWithRetry({ since, scope, until, after, limit: PULL_PAGE_SIZE });
+
+    // Checked before the page is applied, as on the record pages: reviews from
+    // another scope belong to a window this sync is not reading.
+    if (servedKey(page) !== servedScope) throw new ScopeChangedError();
+
+    await applyReviews(page.reviews ?? [], summary, rejected);
+    pages += 1;
+
+    // As in pullRecords: hasMore with no nextCursor would loop on one page.
+    if (!page.hasMore || !page.nextCursor) break;
+    after = page.nextCursor;
+  }
+
+  summary.reviewPages = pages;
+  return [...rejected];
+}
+
+/**
+ * How many of the rejections this sync stored are for records that need fixing
+ * now, on this device, by this user. Read after the record pages, so a
+ * rejection of a version the worker has already moved past — or of a record
+ * they cannot see — is not announced.
+ */
+async function countRejectionsToFix(user, recordIds) {
+  if (recordIds.length === 0) return 0;
+
+  const [records, reviews] = await db.transaction("r", db.records, db.reviews, () =>
+    Promise.all([db.records.bulkGet(recordIds), db.reviews.bulkGet(recordIds)])
+  );
+
+  return rejectionsToAnnounce(
+    recordIds.map((_, i) => ({
+      record: canSeeRecord(records[i], user) ? records[i] : null,
+      review: reviews[i] ?? null,
+    })),
+    user
+  );
 }
 
 /**
@@ -840,16 +966,17 @@ async function releaseLegacyDeletionLocks(user, summary) {
 }
 
 /**
- * Both halves of the delta window — resolutions, then records — and only then
- * the signed-in user's cursor.
+ * Every feed of the delta window — resolutions, reviews, then records — and
+ * only then the signed-in user's cursor.
  *
- * The cursor is written ONCE, after the final page of both. Advancing it any
- * earlier means an interrupted sync — a tunnel, a flat battery, a closed tab —
- * leaves it past something that was never fetched, and the next window starts
- * above it. Nothing retries it, because nothing knows it was missed; for a
- * resolution, that is a row locked for good. Leaving the cursor unmoved costs
- * one re-read of a window already applied, which the replay rules in
- * pullRules.js make harmless.
+ * The cursor is written ONCE, after the final page of all three. Advancing it
+ * any earlier means an interrupted sync — a tunnel, a flat battery, a closed
+ * tab — leaves it past something that was never fetched, and the next window
+ * starts above it. Nothing retries it, because nothing knows it was missed; for
+ * a resolution, that is a row locked for good, and for a review, a rejection
+ * the worker is never told about. Leaving the cursor unmoved costs one re-read
+ * of a window already applied, which the replay rules in pullRules.js and
+ * isNewerReview in reviews/reviewRules.js make harmless.
  */
 async function pullChanges(user, summary) {
   const cursor = await getSyncCursor(user.userId);
@@ -873,6 +1000,14 @@ async function pullChanges(user, summary) {
   // interval nobody fixed.
   if (!until || !served) return;
 
+  // The same window, edge and scope as the resolutions just read. See
+  // pullReviews for why here.
+  const rejected = await pullReviews(summary, {
+    ...request,
+    until,
+    servedScope: served.key,
+  });
+
   await pullRecords(current, summary, {
     ...request,
     until,
@@ -880,11 +1015,15 @@ async function pullChanges(user, summary) {
     deviceId,
   });
 
-  // After BOTH halves, never before the resolutions: a flagged row that was a
+  // After every feed, never before the resolutions: a flagged row that was a
   // real conflict already decided on the server must be adopted by its
   // resolution, not re-pushed into a second dispute. Released rows go up with
   // the next sync's push — one push phase per sync, before the pull, as always.
   await releaseLegacyDeletionLocks(current, summary);
+
+  // Counted now that the records have landed too, against the versions this
+  // device actually holds.
+  summary.rejectionsToFix = await countRejectionsToFix(current, rejected);
 
   // Where this window really began: the old cursor if the server honoured it,
   // the beginning if the scope had changed.
@@ -932,6 +1071,12 @@ function emptySummary() {
     resolutionsApplied: 0,
     resolutionsNoticed: 0,
     resolutionPages: 0,
+    // Reviews. `received` is how many were newer than what this device held;
+    // `rejectionsToFix` is how many records a supervisor sent back that the
+    // signed-in user can see and has not fixed yet — the notice after a sync.
+    reviewsReceived: 0,
+    rejectionsToFix: 0,
+    reviewPages: 0,
     // The offline-login gap: tokens are null, so the server cannot be reached as
     // anybody. Not an error to show in red — an instruction.
     needsOnlineSignIn: false,

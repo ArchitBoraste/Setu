@@ -11,6 +11,7 @@ import RemoveAccountPanel from "./records/RemoveAccountPanel.jsx";
 import ConflictReviewScreen from "./conflicts/ConflictReviewScreen.jsx";
 import AdminScreen from "./admin/AdminScreen.jsx";
 import DashboardScreen from "./dashboard/DashboardScreen.jsx";
+import ReviewQueueScreen from "./reviews/ReviewQueueScreen.jsx";
 import { DATABASE_OUTDATED_EVENT } from "./db/index.js";
 import { refreshForms } from "./sync/formSync.js";
 
@@ -112,6 +113,10 @@ const CAN_ADMINISTER = new Set(["admin"]);
 // /api/export the same way.
 const CAN_SEE_DASHBOARD = new Set(["supervisor", "admin"]);
 
+// And for record reviews, enforced by /api/reviews and /api/records/:id/review.
+// A field worker is told about decisions by sync, never shown this queue.
+const CAN_REVIEW_RECORDS = new Set(["supervisor", "admin"]);
+
 function SignedIn({ user, mode, online, onSignOut, onRemove, busy }) {
   return (
     <div>
@@ -132,6 +137,8 @@ function SignedIn({ user, mode, online, onSignOut, onRemove, busy }) {
       <CaptureScreen />
 
       {CAN_SEE_DASHBOARD.has(user.role) && <DashboardScreen online={online} />}
+
+      {CAN_REVIEW_RECORDS.has(user.role) && <ReviewQueueScreen online={online} />}
 
       {CAN_REVIEW_CONFLICTS.has(user.role) && <ConflictReviewScreen />}
 

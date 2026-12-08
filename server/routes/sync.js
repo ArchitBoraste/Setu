@@ -19,6 +19,7 @@ import {
   sinceForScope,
   validatePullQuery,
   validateResolutionQuery,
+  validateReviewQuery,
 } from "../sync/pullRules.js";
 import { SCOPE_KIND, scopeFor } from "../sync/scopeRules.js";
 import { FORM_TYPE_RE, definitionKey } from "../forms/formRules.js";
@@ -583,6 +584,12 @@ const PULL_WINDOW = `
 // depth, where OFFSET 50000 makes MySQL walk and discard fifty thousand rows.
 const PULL_ORDER = `ORDER BY r.updated_at ASC, r.id ASC LIMIT ?`;
 
+// The field worker's scope predicate, binding (areaId, userId). The rule in
+// sync/scopeRules.js, written once as SQL and used by every feed a field
+// worker reads — records, resolutions and reviews — so the three can only ever
+// widen together. Requires records aliased as `r`.
+const AREA_SCOPE = `(r.area_id = ? OR (r.area_id IS NULL AND r.created_by = ?))`;
+
 // A field worker pulls their area — plus any record with no area that they
 // captured themselves. A supervisor pulls the organisation. This is the rule in
 // sync/scopeRules.js, written as a WHERE clause.
@@ -613,7 +620,7 @@ const PULL_AREA = `
   SELECT ${PULL_COLUMNS}
    ${PULL_FROM}
    WHERE r.organization_id = ?
-     AND (r.area_id = ? OR (r.area_id IS NULL AND r.created_by = ?))
+     AND ${AREA_SCOPE}
      AND r.device_id <> ?
      AND ${PULL_WINDOW}
    ${PULL_ORDER}`;
@@ -643,6 +650,51 @@ function scopeView(actor, scope) {
 }
 
 /**
+ * The window one page of any feed reads, and the scope it reads it in.
+ *
+ * Shared by the record pull, the resolutions feed and the reviews feed, because
+ * a device reads all three inside ONE sync, under ONE cursor and ONE upper
+ * edge. Three copies of this arithmetic would be three chances for one feed to
+ * window differently from the others — and a feed that drifts by one edge
+ * skips rows below a cursor that has already moved past them.
+ *
+ *   scope    from the verified token and this request's fresh read of the
+ *            user's area (loadArea), never from anything the device sends.
+ *   since    honoured only if the cursor was stamped with this same scope —
+ *            see sinceForScope.
+ *   safeNow  read BEFORE the rows are selected, never after. Reading the clock
+ *            afterwards would hand back an edge later than the snapshot the
+ *            query actually saw, and everything committed in between would
+ *            fall into no window at all. Held PULL_COMMIT_LAG_MS behind the
+ *            real clock so a transaction that was open when this ran — a push,
+ *            a resolution, a review, each of which stamps its row before it
+ *            commits — cannot commit a row underneath the edge afterwards. See
+ *            the note on that constant for why that gap is permanent.
+ *
+ * Returns the five window parameters every feed's WHERE clause binds, in the
+ * order its SQL names them: lower edge, upper edge, keyset timestamp twice,
+ * keyset id.
+ */
+async function openWindow(user, { since, requestedScope, requestedUntil, afterAt, afterId }) {
+  const scope = scopeFor(user);
+  const lower = sinceForScope({ since, requestedScope, scopeKey: scope.key });
+
+  const [[{ safeNow }]] = await pool.query(
+    `SELECT DATE_FORMAT(DATE_SUB(NOW(3), INTERVAL ? MICROSECOND), '${SERVER_TIME_FORMAT}') AS safeNow`,
+    [PULL_COMMIT_LAG_MS * 1000]
+  );
+
+  const { since: from, until } = resolveWindow(lower, requestedUntil, safeNow);
+  const keyset = keysetFrom({ since: from, afterUpdatedAt: afterAt, afterId });
+
+  return {
+    scope,
+    until,
+    params: [from, until, keyset.updatedAt, keyset.updatedAt, keyset.id],
+  };
+}
+
+/**
  * Everything in scope that changed inside one closed time window.
  *
  * A first sync sends no cursor, which makes the window (epoch, now] — the whole
@@ -659,29 +711,19 @@ router.get(
 
     const { requestedUntil, afterUpdatedAt, afterId, pageSize, requestedScope, excludeDeviceId } =
       parsed.value;
-    const scope = scopeFor(req.user);
-    const since = sinceForScope({
+
+    // The window and scope, read before the rows are selected. See openWindow.
+    const {
+      scope,
+      until,
+      params: windowParams,
+    } = await openWindow(req.user, {
       since: parsed.value.since,
       requestedScope,
-      scopeKey: scope.key,
+      requestedUntil,
+      afterAt: afterUpdatedAt,
+      afterId,
     });
-
-    // BEFORE the rows are selected, never after. Reading the clock afterwards
-    // would hand back an edge later than the snapshot the query actually saw,
-    // and everything committed in between would fall into no window at all.
-    //
-    // Held PULL_COMMIT_LAG_MS behind the real clock so a transaction that was
-    // open when this ran cannot commit a row underneath the edge afterwards —
-    // see the note on that constant for why that particular gap is permanent.
-    const [[{ safeNow }]] = await pool.query(
-      `SELECT DATE_FORMAT(DATE_SUB(NOW(3), INTERVAL ? MICROSECOND), '${SERVER_TIME_FORMAT}') AS safeNow`,
-      [PULL_COMMIT_LAG_MS * 1000]
-    );
-
-    const { since: from, until } = resolveWindow(since, requestedUntil, safeNow);
-    const keyset = keysetFrom({ since: from, afterUpdatedAt, afterId });
-
-    const windowParams = [from, until, keyset.updatedAt, keyset.updatedAt, keyset.id];
 
     // One row more than asked for. Its presence is the hasMore answer, which
     // costs nothing, where a separate COUNT over the same window would double the
@@ -839,7 +881,7 @@ const RESOLUTIONS_AREA = `
    ${RESOLUTIONS_FROM}
    WHERE rc.organization_id = ?
      AND rc.status = 'resolved'
-     AND (r.area_id = ? OR (r.area_id IS NULL AND r.created_by = ?))
+     AND ${AREA_SCOPE}
    ${RESOLUTIONS_WINDOW}`;
 
 /** One settled disagreement, plus what the record says now. */
@@ -928,42 +970,22 @@ router.get(
 
     const { requestedUntil, afterResolvedAt, afterId, pageSize, requestedScope } =
       parsed.value;
-    // The same scope check as the pull: both halves share one cursor, so a
-    // cursor from another scope restarts both from the beginning.
-    const scope = scopeFor(req.user);
-    const since = sinceForScope({
+
+    // The same window and scope check as the pull: the feeds share one cursor,
+    // so a cursor from another scope restarts all of them from the beginning.
+    // Read before the rows are selected and held behind the clock — a
+    // resolution commits some milliseconds after it stamps resolved_at, and an
+    // edge taken from the raw clock would step over one still in flight,
+    // leaving a device stuck in conflict forever with nothing to show it. The
+    // keyset position here is a resolved_at.
+    const { scope, until, params } = await openWindow(req.user, {
       since: parsed.value.since,
       requestedScope,
-      scopeKey: scope.key,
-    });
-
-    // Read before the rows are selected and held behind the clock, for the same
-    // reason the pull does it — see PULL_COMMIT_LAG_MS. A resolution commits
-    // some milliseconds after it stamps resolved_at, and a window edge taken
-    // from the raw clock would step over one that was still in flight, leaving a
-    // device stuck in conflict forever with nothing to show it.
-    const [[{ safeNow }]] = await pool.query(
-      `SELECT DATE_FORMAT(DATE_SUB(NOW(3), INTERVAL ? MICROSECOND), '${SERVER_TIME_FORMAT}') AS safeNow`,
-      [PULL_COMMIT_LAG_MS * 1000]
-    );
-
-    const { since: from, until } = resolveWindow(since, requestedUntil, safeNow);
-    // keysetFrom names the column afterUpdatedAt because the record pull is
-    // where it started; here the position it carries is a resolved_at.
-    const keyset = keysetFrom({
-      since: from,
-      afterUpdatedAt: afterResolvedAt,
+      requestedUntil,
+      afterAt: afterResolvedAt,
       afterId,
     });
-
-    const windowParams = [
-      from,
-      until,
-      keyset.updatedAt,
-      keyset.updatedAt,
-      keyset.id,
-      pageSize + 1,
-    ];
+    const windowParams = [...params, pageSize + 1];
 
     const [rows] =
       scope.kind === SCOPE_KIND.ORGANISATION
@@ -991,6 +1013,146 @@ router.get(
       hasMore,
       nextCursor:
         hasMore && last ? { resolvedAt: last.resolvedAt, id: last.conflictId } : null,
+    });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// REVIEWS — what a supervisor decided about a record's answers
+//
+// A review writes nothing to `records` (see server/reviews/reviewRules.js), so,
+// like a kept_server resolution, it moves no updated_at and falls into no record
+// window. It travels on its own lifecycle instead: this feed answers "which
+// reviews of records I can see were filed in this window", over the SAME
+// window as the other two feeds — the device sends the `until` the resolutions
+// feed fixed, and moves its one cursor only once all three are applied.
+//
+// Each entry is the review alone, not the record. The device decides what it
+// shows by comparing the review's record_version with the version it holds
+// (client/src/reviews/reviewRules.js); the record itself arrives, as always,
+// through the record pull. A review is small — ids, a decision, at most 500
+// characters of remarks — and it is the one thing on this feed.
+//
+// SCOPE, for a field worker: exactly the pull's (AREA_SCOPE). A worker is told
+// about reviews of the records their phone holds, so the worker who fixes a
+// rejected household need not be the one who captured it — in a village shared
+// by two workers, either may be at the door.
+//
+// For a supervisor or admin: the whole organisation, again exactly their pull —
+// and wider than their resolutions feed, on purpose. Every record on a
+// supervisor's phone shows a review badge; with only the reviews they had a
+// stake in, the rest would read "pending review" while approved on the server,
+// which is a phone stating something false with confidence. Resolutions are
+// narrowed because each one raises a notice; a review raises one only for a
+// rejection of a record the user can fix, and the device leaves out the ones
+// the user made themselves.
+//
+// Reviews of deleted records are not filtered out: a review is an event like a
+// tombstone, and the device shows nothing for a deleted record anyway.
+// ---------------------------------------------------------------------------
+
+const REVIEW_FEED_COLUMNS = `
+  rv.id             AS reviewId,
+  rv.record_id      AS recordId,
+  rv.record_version AS recordVersion,
+  rv.decision,
+  rv.remarks,
+  rv.reviewed_by    AS reviewedById,
+  ru.full_name      AS reviewedByName,
+  DATE_FORMAT(rv.reviewed_at, '${SERVER_TIME_FORMAT}') AS reviewedAt`;
+
+// The join to records is for the field worker's area scope; the
+// organisation's feed uses it for nothing but keeps one FROM for both. The
+// reviewer join is LEFT: a decision outlives the account that took it.
+const REVIEWS_FROM = `
+    FROM record_reviews rv
+    JOIN records r ON r.id = rv.record_id
+    LEFT JOIN users ru ON ru.id = rv.reviewed_by`;
+
+// The pull's window and keyset, on reviewed_at: exclusive lower edge, inclusive
+// upper edge so consecutive windows tile, and (reviewed_at, id) because a
+// supervisor clearing a queue files several reviews a second and two can share
+// a millisecond. inFeedWindow() in sync/pullRules.js is this clause as a
+// tested predicate. idx_reviews_org_reviewed serves both the filter and the
+// order.
+const REVIEWS_WINDOW = `
+     AND rv.reviewed_at >  ?
+     AND rv.reviewed_at <= ?
+     AND (rv.reviewed_at > ? OR (rv.reviewed_at = ? AND rv.id > ?))
+   ORDER BY rv.reviewed_at ASC, rv.id ASC
+   LIMIT ?`;
+
+const REVIEWS_ORGANIZATION = `
+  SELECT ${REVIEW_FEED_COLUMNS}
+   ${REVIEWS_FROM}
+   WHERE rv.organization_id = ?
+   ${REVIEWS_WINDOW}`;
+
+const REVIEWS_AREA = `
+  SELECT ${REVIEW_FEED_COLUMNS}
+   ${REVIEWS_FROM}
+   WHERE rv.organization_id = ?
+     AND ${AREA_SCOPE}
+   ${REVIEWS_WINDOW}`;
+
+function toReviewFeedView(row) {
+  return {
+    reviewId: row.reviewId,
+    recordId: row.recordId,
+    recordVersion: row.recordVersion,
+    decision: row.decision,
+    // Plain text, exactly as stored. Every screen renders it as text.
+    remarks: row.remarks,
+    reviewedById: row.reviewedById,
+    reviewedByName: row.reviewedByName ?? null,
+    reviewedAt: row.reviewedAt,
+  };
+}
+
+router.get(
+  "/reviews",
+  requireAuth,
+  loadArea,
+  asyncHandler(async (req, res) => {
+    const parsed = validateReviewQuery(req.query);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+
+    const { requestedUntil, afterReviewedAt, afterId, pageSize, requestedScope } =
+      parsed.value;
+
+    // The same window and scope check as the other two feeds. A review commits
+    // a few milliseconds after it stamps reviewed_at, which is the gap the lag
+    // in openWindow covers.
+    const { scope, until, params } = await openWindow(req.user, {
+      since: parsed.value.since,
+      requestedScope,
+      requestedUntil,
+      afterAt: afterReviewedAt,
+      afterId,
+    });
+    const windowParams = [...params, pageSize + 1];
+
+    const [rows] =
+      scope.kind === SCOPE_KIND.ORGANISATION
+        ? await pool.query(REVIEWS_ORGANIZATION, [req.user.organizationId, ...windowParams])
+        : await pool.query(REVIEWS_AREA, [
+            req.user.organizationId,
+            req.user.areaId,
+            req.user.id,
+            ...windowParams,
+          ]);
+
+    const hasMore = rows.length > pageSize;
+    const page = hasMore ? rows.slice(0, pageSize) : rows;
+    const last = page[page.length - 1];
+
+    res.json({
+      reviews: page.map(toReviewFeedView),
+      serverTime: until,
+      scope: scopeView(req.user, scope),
+      hasMore,
+      nextCursor:
+        hasMore && last ? { reviewedAt: last.reviewedAt, id: last.reviewId } : null,
     });
   })
 );

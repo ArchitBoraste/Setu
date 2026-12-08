@@ -16,7 +16,7 @@ The React UI never talks to the network directly. It reads and writes IndexedDB 
 
 No code in `client/src` may assume the internet exists. If a feature breaks when the network drops, it is wrong.
 
-Two surfaces are the deliberate exception, online-only by design and saying so on screen: conflict resolution (`client/src/conflicts`, `/api/conflicts`) and admin (`client/src/admin`, `/api/admin`). Both are privileged decisions that two offline devices would make in an order nobody chose. Neither is on the path a field worker uses to capture or sync, and neither may become one.
+Three surfaces are the deliberate exception, online-only by design and saying so on screen: conflict resolution (`client/src/conflicts`, `/api/conflicts`), record review (`client/src/reviews/ReviewQueueScreen.jsx` and `reviewService.js`, `/api/reviews`, `/api/records/:id/review`) and admin (`client/src/admin`, `/api/admin`). All three are privileged decisions that two offline devices would make in an order nobody chose. None is on the path a field worker uses to capture or sync, and none may become one. A worker learns of a review through the sync feed (`/api/sync/reviews`), which only reads.
 
 Supervisor reporting is online-only too, for a gentler reason: the dashboard and CSV export (`client/src/dashboard`, `/api/dashboard`, `/api/export`) decide nothing and write nothing, and a count cached on a phone would look current when it is not. Supervisors and admins only, with `requireLiveRole`. Their times are ISO 8601 in `APP_TIMEZONE` (default Asia/Kolkata), not the sync API's DATETIME text, because nothing reads them back as a cursor and "today" for visits due is that zone's today.
 
@@ -29,6 +29,15 @@ Supervisor reporting is online-only too, for a gentler reason: the dashboard and
 - A record's area is **set by the server at first insert** from the capturing user's area in the database, and **never changed by a push**. Nothing the device sends is read to set it.
 - The user's area is **read from the database on every sync request** (`loadArea`), never from the token, so reassigning a worker takes effect without a new sign-in. Role comes from the verified JWT.
 - `records.updated_by` is the user whose change the server last accepted — the resolver, for a resolution. NULL means not recorded.
+
+## Record reviews
+
+- **A review never writes to `records`.** No version bump, no `updated_at`, no `device_id`, no `updated_by`. Reviews live in the append-only `record_reviews` (migration 008), each about one `record_version`. Writing to `records` would make every review a change every device must pull, and would collide with every worker's edit in flight.
+- **A record's review status is the latest review (by `reviewed_at`, then `id`) whose `record_version` equals the record's current version.** None means pending. Editing a record therefore returns it to the queue without anyone touching a review. The rule is stated three times and must stay identical: `server/reviews/reviewRules.js`, the SQL in `server/reviews/reviewSql.js`, and `client/src/reviews/reviewRules.js`.
+- `POST /api/records/:id/review` names the version reviewed. It takes the records row `FOR UPDATE` first (the lock order of push and conflict resolve) and answers 409 for a stale version, a deleted record or an open conflict, 404 for another organisation's record. `reviewed_at` is `NOW(3)`, read once in the transaction. Reject needs remarks (trimmed, 1–500 characters); approve allows up to 500. Remarks are plain text everywhere, never markup.
+- **On a device, compare a review with `syncedVersion`, never `version`.** `version` is the phone's own write counter. Any unsent state (pending, rejected, conflict) means "Edited since review".
+- The device keeps **only the latest review per record** (Dexie `reviews`, keyed by `recordId`). `removeAccountFromDevice()` clears it with everything else.
+- The reviews feed uses the pull's window and scope key. A field worker gets reviews of records their pull covers; supervisors and admins get the whole organisation's (unlike resolutions), so their list never shows a false "Pending review".
 
 ## Conventions
 
@@ -48,10 +57,10 @@ Supervisor reporting is online-only too, for a gentler reason: the dashboard and
 - **A cursor is stamped with the server's scope key and honoured only in that scope.** The device stores `{ until, scope }` and sends both; the server ignores `since` if the scope is no longer the user's (moved area, role change) and reads from the beginning. Never key the cursor on the device's own idea of its area — it is stale on exactly the sync that matters.
 - **The push queue is selected by `lastEditedBy` (who made the unsent change), never `createdBy`.** Otherwise one worker's edit to another's record is never pushed, or is pushed under the wrong identity on a shared phone. The unsynced counts use the same rule.
 - **A row holding another user's unsent change cannot be edited on that phone** until that user syncs; editing on top would send their work under your name.
-- **Sync order is push, then pull.** Pulling first returns stale versions of rows the device is about to overwrite.
+- **Sync order is push, then pull.** Pulling first returns stale versions of rows the device is about to overwrite. The pull is three feeds read in one window `(since, until]` under one scope key: resolutions, then reviews, then record pages. **The cursor moves only after all three.** A feed that saved its own cursor could move past rows another feed never delivered.
 - **A pull leaves out the rows this install wrote last.** The device sends its device id on `GET /api/sync/pull`, and the server skips rows whose `device_id` matches, because that install already holds them (otherwise every push came back once as a wasted download). This is safe only while **an install's device id never outlives its records**: `removeAccountFromDevice()` clears both together, and anything else that deletes local records must remove the device id too.
 - **`authCache` holds exactly one row** — the person signed in on this device. Never cache another user's hash or tokens.
-- The client decides what to *render*; the server decides what is *allowed*. Always re-check roles from the verified JWT, never from anything the client sends. Privileged online routes (`/api/conflicts`, `/api/admin`) also re-check active and role in the database with `requireLiveRole`.
+- The client decides what to *render*; the server decides what is *allowed*. Always re-check roles from the verified JWT, never from anything the client sends. Privileged online routes (`/api/conflicts`, `/api/reviews`, `/api/records/:id/review`, `/api/admin`) also re-check active and role in the database with `requireLiveRole`.
 
 ## Known gaps (do not "fix" silently — raise them first)
 
@@ -72,7 +81,7 @@ Areas
 - There is no way to move a household between areas. Changing `records.area_id` by hand does not move `updated_at`, so devices in the new area never receive the record and devices in the old one keep their copy.
 - Records created before migration 004 keep `area_id` and `updated_by` NULL (visible to their creator and supervisors only; last editor shown as "not recorded"). They are deliberately not backfilled.
 - A field worker's pull uses `area_id = ? OR (area_id IS NULL AND created_by = ?)`, which MySQL answers with a filesort. Fine at village size; split into a `UNION ALL` if an area reaches tens of thousands of rows.
-- `npm run demo:reset` hard-deletes records, conflicts and refresh tokens in **every** organisation in the database. Its only guard is refusing to run with `NODE_ENV=production`.
+- `npm run demo:reset` hard-deletes records, conflicts, reviews and refresh tokens in **every** organisation in the database. Its only guard is refusing to run with `NODE_ENV=production`.
 
 Sync
 - Idempotency remembers one writer: `records.device_id` holds only the last accepted device, so a retry that outlives another device's edit is filed as a false conflict instead of a replay. Area sharing makes this likelier: several phones now write the same records.
@@ -95,6 +104,17 @@ Reporting
 - The dashboard's "last change" for a worker is the latest `updated_at` among records whose last accepted change was theirs. `records` keeps no history, so a change someone else has since overwritten no longer counts: the value can be older than their real last change, never newer.
 - "Households" on the dashboard counts every live record of every form type.
 - A downloaded CSV is the organisation's household data in a file the app no longer controls. The server logs who exported which form and how many rows, nothing more.
+
+Reviews
+- **Deploy order:** apply migration 008 before starting the new server, and ship the server before the client. A new client against an old server gets 404 from `/api/sync/reviews`, and every sync fails.
+- `bench/lib/device.js` and `docs/evaluation.md` do not model the reviews feed. Every sync now makes at least one more GET, so bench numbers describe the protocol from before reviews until the mirror is updated.
+- The queue's tabs walk records by `(updated_at, id)` and work out each row's status with a correlated subquery. A tab with few matches in a large organisation reads many rows to fill one page. Storing the status would need writing it on every push, and pushes must not have to know about reviews.
+- Two reviews of one record in the same millisecond are ordered by `id` (a random UUID), not by who pressed first. Server, SQL and device all pick the same one.
+- Approval is not a lock. A worker may edit an approved record, which sends it back to Pending. That is by design.
+- A phone keeps only the latest review per record. Earlier remarks stay on the server; the supervisor's record view shows the newest 20.
+- A supervisor's phone holds the remarks of every review in the organisation, as their pull holds every household.
+- On the worker's list, the sync badge already reads "rejected" for a push the server refused (a sync state), and the review badge reads "Rejected" (a supervisor's decision). One record never shows both: a refused push counts as "Edited since review". The two words still mean different things.
+- Remarks go into the CSV export (escaped against formula injection) and live on every phone in scope. Nothing stops a reviewer from writing a household's personal details into them.
 
 ## Working style
 

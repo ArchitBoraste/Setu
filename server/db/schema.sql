@@ -266,3 +266,40 @@ CREATE TABLE form_definitions (
   CONSTRAINT chk_form_definitions_published
     CHECK ((status = 'published') = (published_at IS NOT NULL))
 ) ENGINE=InnoDB;
+
+-- ============================================================
+-- Supervisor reviews: an append-only record of "approved" or "rejected, with
+-- remarks", each about ONE version of one record. See
+-- migrations/008_record_reviews.sql.
+--
+-- A review never writes to `records`. A record's review status is the latest
+-- review (reviewed_at, then id) whose record_version equals records.version;
+-- with none, it is pending review. So an edit sends a record back to the queue
+-- without anything here changing.
+-- ============================================================
+CREATE TABLE record_reviews (
+  id              CHAR(36)     NOT NULL,
+  organization_id CHAR(36)     NOT NULL,
+  record_id       CHAR(36)     NOT NULL,
+  record_version  INT          NOT NULL,          -- the version the reviewer read
+  decision        ENUM('approved','rejected') NOT NULL,
+  remarks         TEXT CHARACTER SET utf8mb4 NULL, -- plain text, trimmed; required to reject
+  reviewed_by     CHAR(36)     NOT NULL,
+  reviewed_at     DATETIME(3)  NOT NULL,          -- NOW(3) in the review's transaction
+  PRIMARY KEY (id),
+  -- The device feed's keyset.
+  KEY idx_reviews_org_reviewed (organization_id, reviewed_at, id),
+  -- The latest review of one version of one record.
+  KEY idx_reviews_record_version (record_id, record_version, reviewed_at, id),
+  KEY idx_reviews_reviewed_by (reviewed_by),
+  CONSTRAINT fk_reviews_record FOREIGN KEY (record_id)
+    REFERENCES records (id) ON DELETE RESTRICT,
+  CONSTRAINT fk_reviews_org FOREIGN KEY (organization_id)
+    REFERENCES organizations (id) ON DELETE RESTRICT,
+  CONSTRAINT fk_reviews_reviewer FOREIGN KEY (reviewed_by)
+    REFERENCES users (id) ON DELETE RESTRICT,
+  CONSTRAINT chk_reviews_rejection_has_remarks
+    CHECK (decision = 'approved' OR remarks IS NOT NULL),
+  CONSTRAINT chk_reviews_remarks_length
+    CHECK (remarks IS NULL OR CHAR_LENGTH(remarks) BETWEEN 1 AND 500)
+) ENGINE=InnoDB;

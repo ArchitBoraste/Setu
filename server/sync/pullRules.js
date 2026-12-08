@@ -229,6 +229,55 @@ export function validatePullQuery(query) {
 }
 
 /**
+ * The window every feed beside the record pull is asked over: one closed
+ * interval, one keyset, one page size. Only the NAME of the keyset's timestamp
+ * parameter differs between feeds, and it is spelled out per feed so a device
+ * can never page one feed with another's position.
+ *
+ * Returned under that same name (afterResolvedAt, afterReviewedAt), so each
+ * route reads back exactly the parameter it was sent.
+ */
+function validateFeedQuery(query, afterParam) {
+  const fail = (message) => ({ error: message });
+
+  const { since, until, afterId, limit, scope } = query ?? {};
+  const afterAt = query?.[afterParam];
+
+  if (since !== undefined && !isServerTime(since)) {
+    return fail("since must be a server timestamp previously returned by /pull");
+  }
+  if (until !== undefined && !isServerTime(until)) {
+    return fail("until must be a server timestamp previously returned by /pull");
+  }
+  const requestedScope = parseScope(scope);
+  if (requestedScope.error) return fail(requestedScope.error);
+
+  const hasAfter = afterAt !== undefined || afterId !== undefined;
+  if (hasAfter) {
+    if (!isServerTime(afterAt)) {
+      return fail(`${afterParam} must be a server timestamp`);
+    }
+    if (typeof afterId !== "string" || !UUID_RE.test(afterId)) {
+      return fail("afterId must be a UUID");
+    }
+  }
+
+  const page = parsePageSize(limit);
+  if (page.error) return fail(page.error);
+
+  return {
+    value: {
+      since: since ?? EPOCH_CURSOR,
+      requestedUntil: until ?? null,
+      [afterParam]: hasAfter ? afterAt : null,
+      afterId: hasAfter ? afterId : null,
+      pageSize: page.value,
+      requestedScope: requestedScope.value,
+    },
+  };
+}
+
+/**
  * The same window, asked of GET /api/sync/resolutions.
  *
  * Deliberately the same shape as validatePullQuery — one closed interval, one
@@ -243,42 +292,44 @@ export function validatePullQuery(query) {
  * side of any window edge. A device never sees one without the other.
  */
 export function validateResolutionQuery(query) {
-  const fail = (message) => ({ error: message });
+  return validateFeedQuery(query, "afterResolvedAt");
+}
 
-  const { since, until, afterResolvedAt, afterId, limit, scope } = query ?? {};
+/**
+ * The same window again, asked of GET /api/sync/reviews, keyed on
+ * record_reviews.reviewed_at.
+ *
+ * Read inside the SAME sync as the other two feeds and under the same one
+ * cursor: the device sends the `until` the resolutions feed fixed, so all three
+ * read one interval, and the cursor moves only after all three are applied.
+ * A review writes nothing to `records`, so unlike a resolution there is no
+ * record write for it to land beside — its only trace is reviewed_at.
+ */
+export function validateReviewQuery(query) {
+  return validateFeedQuery(query, "afterReviewedAt");
+}
 
-  if (since !== undefined && !isServerTime(since)) {
-    return fail("since must be a server timestamp previously returned by /pull");
-  }
-  if (until !== undefined && !isServerTime(until)) {
-    return fail("until must be a server timestamp previously returned by /pull");
-  }
-  const requestedScope = parseScope(scope);
-  if (requestedScope.error) return fail(requestedScope.error);
-
-  const hasAfter = afterResolvedAt !== undefined || afterId !== undefined;
-  if (hasAfter) {
-    if (!isServerTime(afterResolvedAt)) {
-      return fail("afterResolvedAt must be a server timestamp");
-    }
-    if (typeof afterId !== "string" || !UUID_RE.test(afterId)) {
-      return fail("afterId must be a UUID");
-    }
-  }
-
-  const page = parsePageSize(limit);
-  if (page.error) return fail(page.error);
-
-  return {
-    value: {
-      since: since ?? EPOCH_CURSOR,
-      requestedUntil: until ?? null,
-      afterResolvedAt: hasAfter ? afterResolvedAt : null,
-      afterId: hasAfter ? afterId : null,
-      pageSize: page.value,
-      requestedScope: requestedScope.value,
-    },
-  };
+/**
+ * The WHERE clause every feed states in SQL, as a predicate: is the row at
+ * (at, id) inside the window (since, until] and after the keyset position?
+ *
+ *   at >  since                         exclusive lower edge
+ *   at <= until                         inclusive upper edge, so windows tile
+ *   at > key.at OR (at = key.at AND     strictly after the last row the
+ *                   id > key.id)        previous page ended on
+ *
+ * routes/sync.js writes the same three lines for records (updated_at),
+ * resolutions (resolved_at) and reviews (reviewed_at). Stated here so the
+ * paging can be tested over rows that tie on the timestamp, without a
+ * database. Plain string comparison, as everywhere else in this file: for
+ * SERVER_TIME_FORMAT, lexicographic order is chronological order.
+ */
+export function inFeedWindow({ at, id }, { since, until }, keyset) {
+  return (
+    at > since &&
+    at <= until &&
+    (at > keyset.updatedAt || (at === keyset.updatedAt && id > keyset.id))
+  );
 }
 
 /**

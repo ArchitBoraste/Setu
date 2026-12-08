@@ -122,7 +122,17 @@ const V3 = {
   ],
 };
 
-const META = ["Record ID", "Area", "Form version", "Created at", "Last changed at", "Created by", "Last changed by"];
+const META = [
+  "Record ID",
+  "Area",
+  "Form version",
+  "Created at",
+  "Last changed at",
+  "Created by",
+  "Last changed by",
+  "Review status",
+  "Review remarks",
+];
 
 describe("buildColumns", () => {
   test("record columns, then the latest version's fields, then dropped keys", () => {
@@ -154,7 +164,7 @@ describe("buildColumns", () => {
 
   test("Deleted at is a column only when deleted records are included", () => {
     const headers = buildColumns([V1], { includeDeleted: true }).map((c) => c.header);
-    assert.deepEqual(headers.slice(0, 8), [
+    assert.deepEqual(headers.slice(0, 10), [
       "Record ID",
       "Area",
       "Form version",
@@ -163,6 +173,8 @@ describe("buildColumns", () => {
       "Deleted at",
       "Created by",
       "Last changed by",
+      "Review status",
+      "Review remarks",
     ]);
     assert.equal(buildColumns([V1]).some((c) => c.header === "Deleted at"), false);
   });
@@ -205,6 +217,8 @@ const BASE = {
   deletedAtMs: null,
   createdByName: "Field Worker A",
   updatedByName: "Field Worker B",
+  reviewStatus: "pending",
+  reviewRemarks: null,
 };
 
 describe("flattenRecord", () => {
@@ -229,6 +243,8 @@ describe("flattenRecord", () => {
       "Last changed at": "2026-11-16T18:42:07.123+05:30",
       "Created by": "Field Worker A",
       "Last changed by": "Field Worker B",
+      "Review status": "Pending review",
+      "Review remarks": null,
       "Household name": "Patil",
       "Home location latitude": 18.5204,
       "Home location longitude": 73.8567,
@@ -297,8 +313,84 @@ describe("flattenRecord", () => {
     assert.equal(
       row,
       `${BASE.id},Wadgaon,1,2026-11-10T10:00:00.000+05:30,2026-11-16T18:42:07.123+05:30,` +
-        `Field Worker A,Field Worker B,'=1+1\r\n`
+        `Field Worker A,Field Worker B,Pending review,,'=1+1\r\n`
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review columns
+// ---------------------------------------------------------------------------
+
+describe("flattenRecord — review status and remarks", () => {
+  test("each status is written in the words the app's badges use", () => {
+    for (const [status, label] of [
+      ["pending", "Pending review"],
+      ["approved", "Approved"],
+      ["rejected", "Rejected"],
+    ]) {
+      const cells = cellsByHeader({ ...BASE, formVersion: 1, reviewStatus: status, payload: {} });
+      assert.equal(cells["Review status"], label);
+    }
+  });
+
+  test("a rejection's remarks are written as typed, Devanagari and line breaks included", () => {
+    const remarks = "सदस्य संख्या तपासा.\nCheck the member count.";
+    const cells = cellsByHeader({
+      ...BASE,
+      formVersion: 1,
+      reviewStatus: "rejected",
+      reviewRemarks: remarks,
+      payload: {},
+    });
+    assert.equal(cells["Review remarks"], remarks);
+  });
+
+  test("an approval without remarks is an empty cell, not an empty string", () => {
+    const cells = cellsByHeader({
+      ...BASE,
+      formVersion: 1,
+      reviewStatus: "approved",
+      reviewRemarks: null,
+      payload: {},
+    });
+    assert.equal(cells["Review remarks"], null);
+  });
+
+  // Remarks are typed by a supervisor, which makes them exactly as dangerous as
+  // an answer typed by a worker once a spreadsheet opens them.
+  test("remarks that start like a formula are guarded in the written row", () => {
+    const columns = buildColumns([{ version: 1, fields: [] }]);
+    for (const remarks of ['=HYPERLINK("http://x","fix")', "+1", "-2", "@SUM(A1)", "\tTAB", "\rCR"]) {
+      const row = csvRow(
+        flattenRecord(
+          { ...BASE, formVersion: 1, reviewStatus: "rejected", reviewRemarks: remarks, payload: {} },
+          columns,
+          KOLKATA
+        )
+      );
+      const cell = escapeCsvCell(remarks);
+      // Guarded: the apostrophe comes first, inside the quotes when quoted.
+      assert.ok(cell.startsWith("'") || cell.startsWith(`"'`), `${JSON.stringify(remarks)} -> ${cell}`);
+      assert.ok(row.endsWith(`,Rejected,${cell}\r\n`), row);
+    }
+  });
+
+  test("a deleted record carries no review status or remarks", () => {
+    const columns = buildColumns([V1], { includeDeleted: true });
+    const cells = cellsByHeader(
+      {
+        ...BASE,
+        formVersion: 1,
+        deletedAtMs: Date.parse("2026-11-16T00:00:00.000Z"),
+        reviewStatus: "rejected",
+        reviewRemarks: "Wrong household",
+        payload: {},
+      },
+      columns
+    );
+    assert.equal(cells["Review status"], null);
+    assert.equal(cells["Review remarks"], null);
   });
 });
 

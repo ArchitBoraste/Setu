@@ -306,6 +306,25 @@ export async function listRecords() {
     .toArray();
 }
 
+/**
+ * The stored supervisor review of each of these records, by record id. Records
+ * nobody has reviewed are simply absent from the map.
+ *
+ * Takes the rows the caller already has from listRecords(), so a review is only
+ * ever read for a record this user may see: the reviews table itself is not
+ * scoped, because on a shared phone it holds whatever every user's sync
+ * brought, exactly like the records table does.
+ */
+export async function reviewsFor(records) {
+  const ids = records.map((row) => row.id);
+  const reviews = await db.reviews.bulkGet(ids);
+  const byRecord = new Map();
+  reviews.forEach((review, i) => {
+    if (review) byRecord.set(ids[i], review);
+  });
+  return byRecord;
+}
+
 export async function getRecord(id) {
   const user = await requireUser();
   const row = await db.records.get(id);

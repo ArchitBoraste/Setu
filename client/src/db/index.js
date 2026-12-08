@@ -188,6 +188,25 @@ db.version(8).stores({
   forms: "id, [organizationId+formType+version]",
 });
 
+// Version 9 adds what supervisors decided about records: the LATEST review of
+// each record this device has been told about, keyed by recordId, as
+// GET /api/sync/reviews delivered it. One row per record, never a history —
+// an older review arriving again (a replayed window, a second user's sync on a
+// shared phone) is ignored, see isNewerReview in reviews/reviewRules.js.
+//
+// A table of its own, not a field on the record, because a review never
+// changes the record: putting it on the row would mean a pull rewriting the row
+// could drop it, and a review could not arrive before its record does. The two
+// meet only on screen, where the review's recordVersion is compared with the
+// version the device holds.
+//
+// Only the new table is declared; every existing table and row is carried
+// forward untouched, exactly as v8 left it. removeAccountFromDevice() clears it
+// with every other table.
+db.version(9).stores({
+  reviews: "recordId",
+});
+
 // Fired when another tab running newer code wants to upgrade the schema. Until
 // this tab closes the database, that upgrade is blocked and the new tab hangs on
 // an unopened database. Closing here unblocks it; this tab's own queries then

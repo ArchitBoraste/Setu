@@ -6,9 +6,17 @@ import {
   createRecord,
   dismissResolutionNotice,
   listRecords,
+  reviewsFor,
   softDeleteRecord,
   updateRecord,
 } from "./recordService.js";
+import {
+  REVIEW_BADGE,
+  REVIEW_BADGE_LABEL,
+  REVIEW_DECISION,
+  needsFixing,
+  reviewBadge,
+} from "../reviews/reviewRules.js";
 import {
   SYNC_EVENT,
   getLastSyncAt,
@@ -93,6 +101,18 @@ const BADGE_COLOURS = {
   [SYNC_STATE.PENDING]: "#b45309",
 };
 
+// The review badge sits beside the sync badge and says something else: not
+// whether the server has the record, but what a supervisor made of it. Its
+// own colours, and always its words, so the two are never read as one.
+const REVIEW_BADGE_COLOURS = {
+  [REVIEW_BADGE.APPROVED]: "#15803d",
+  [REVIEW_BADGE.REJECTED]: "#b91c1c",
+  [REVIEW_BADGE.PENDING]: "#475569",
+  [REVIEW_BADGE.EDITED]: "#6d28d9",
+};
+
+const LIST_FILTER = { ALL: "all", NEEDS_FIXING: "needs_fixing" };
+
 const styles = {
   section: { marginTop: "2rem", borderTop: "1px solid #ddd", paddingTop: "1rem" },
   row: { borderBottom: "1px solid #eee", padding: "0.5rem 0" },
@@ -104,6 +124,28 @@ const styles = {
     color: "#fff",
     background: BADGE_COLOURS[state] ?? "#666",
   }),
+  reviewBadge: (badge) => ({
+    display: "inline-block",
+    padding: "0.1rem 0.5rem",
+    borderRadius: 999,
+    fontSize: 12,
+    color: "#fff",
+    background: REVIEW_BADGE_COLOURS[badge] ?? "#666",
+  }),
+  // A rejection is the one review a worker has to act on, so it gets a box of
+  // its own, like a resolution notice, rather than a line among the rest.
+  sentBack: {
+    padding: "0.5rem 0.75rem",
+    borderRadius: 4,
+    fontSize: 14,
+    border: "1px solid #b91c1c",
+    background: "#fef2f2",
+    color: "#111",
+    marginTop: "0.5rem",
+  },
+  // Remarks are plain text as the supervisor typed them, line breaks and all.
+  // React renders them as text; this only keeps their lines.
+  remarks: { whiteSpace: "pre-wrap", overflowWrap: "anywhere", margin: "0.35rem 0" },
   error: { color: "crimson" },
   muted: { color: "#666", fontSize: 14 },
   syncBar: {
@@ -119,6 +161,10 @@ const styles = {
     fontSize: 14,
     border: `1px solid ${tone === "warn" ? "#b45309" : "#ccc"}`,
     background: tone === "warn" ? "#fffbeb" : "#f6f6f6",
+    // Dark text on the light tint, always. Without it a dark colour scheme
+    // drew light text on this pale box, and the line that says a record was
+    // sent back for fixing was nearly unreadable.
+    color: "#111",
   }),
   resolved: {
     padding: "0.5rem 0.75rem",
@@ -126,6 +172,7 @@ const styles = {
     fontSize: 14,
     border: "1px solid #0369a1",
     background: "#f0f9ff",
+    color: "#111",
     marginTop: "0.5rem",
   },
   // The row's own text colour, not a fixed grey: a fixed dark grey all but
@@ -177,9 +224,13 @@ async function loadRecords() {
     getCachedUser(),
   ]);
   // Read with everything else, so the rows are always drawn with the forms
-  // that were on the device when they were read.
-  const catalog = await loadCatalog(user?.organizationId);
-  return { rows, pendingCount, lastSyncAt, deviceCounts, user, catalog };
+  // that were on the device when they were read — and with the reviews, for
+  // exactly the rows this user may see.
+  const [catalog, reviews] = await Promise.all([
+    loadCatalog(user?.organizationId),
+    reviewsFor(rows),
+  ]);
+  return { rows, pendingCount, lastSyncAt, deviceCounts, user, catalog, reviews };
 }
 
 /**
@@ -455,8 +506,78 @@ function Attribution({ record }) {
   );
 }
 
+/** "Asha Patil, 2026-12-01 10:00 (server time)" — who decided, and when. */
+function reviewedBy(review) {
+  return `${review.reviewedByName ?? "a supervisor"}, ${shortTime(review.reviewedAt) ?? "recently"} (server time)`;
+}
+
+/**
+ * What a supervisor made of this record, under its badge.
+ *
+ * A rejection is spelled out in full: who sent it back, when, about which
+ * version, and the remarks exactly as typed — the remarks are the whole point,
+ * a worker cannot fix "rejected". It stays on screen until the worker saves a
+ * change, which is also what takes the record off the Needs fixing list; there
+ * is nothing to dismiss, because the record itself is the thing still to do.
+ *
+ * Once the record has changed, the decision is history rather than status:
+ * shown, so the worker fixing it can still read what was asked, but never as
+ * the record's state, because it was about answers the record no longer holds.
+ *
+ * Remarks are rendered as React text. Nothing here parses them.
+ */
+function ReviewPanel({ record, review, badge }) {
+  if (!review || badge === null || badge === REVIEW_BADGE.PENDING) return null;
+
+  if (badge === REVIEW_BADGE.REJECTED) {
+    return (
+      <div style={styles.sentBack}>
+        <strong>Sent back for fixing</strong>{" "}
+        <span style={styles.muted}>
+          by {reviewedBy(review)} · version {review.recordVersion}
+        </span>
+        <p style={styles.remarks}>{review.remarks ?? "No remarks were given."}</p>
+        <span style={styles.muted}>
+          Change the answers with Edit and save. Your fix goes back to the supervisor on
+          your next sync.
+        </span>
+      </div>
+    );
+  }
+
+  if (badge === REVIEW_BADGE.APPROVED) {
+    return (
+      <p style={{ ...styles.muted, margin: "0.25rem 0" }}>
+        Approved by {reviewedBy(review)}.
+        {review.remarks && <span style={styles.remarks}> “{review.remarks}”</span>}
+      </p>
+    );
+  }
+
+  // EDITED: a decision about a version this copy is not.
+  const sentBack = review.decision === REVIEW_DECISION.REJECTED;
+  const unsent = record.syncState === SYNC_STATE.PENDING || record.syncState === SYNC_STATE.REJECTED;
+  return (
+    <div style={{ ...styles.muted, margin: "0.25rem 0" }}>
+      A supervisor {sentBack ? "sent back" : "approved"} version {review.recordVersion} (
+      {reviewedBy(review)}). This copy has changed since, so that decision no longer applies
+      to it.
+      {sentBack && review.remarks && (
+        <>
+          {" "}
+          They asked: <span style={styles.remarks}>“{review.remarks}”</span>
+        </>
+      )}{" "}
+      {unsent
+        ? "Your changes go for review after your next sync."
+        : "The changed version is waiting for review."}
+    </div>
+  );
+}
+
 function RecordRow({
   record,
+  review,
   user,
   catalog,
   onEdit,
@@ -479,10 +600,16 @@ function RecordRow({
     user != null && editBlockReason(record, user) === EDIT_BLOCK.OTHER_EDITOR;
   const locked = isConflict || heldForOtherEditor;
   const definition = definitionOf(record, catalog);
+  const badge = reviewBadge(record, review);
 
   return (
     <li style={styles.row}>
       <span style={styles.badge(record.syncState)}>{record.syncState}</span>{" "}
+      {badge && (
+        <>
+          <span style={styles.reviewBadge(badge)}>{REVIEW_BADGE_LABEL[badge]}</span>{" "}
+        </>
+      )}
       {summarise(record.payload, definition)}{" "}
       <span style={styles.muted}>
         v{record.version} · form v{record.formVersion}
@@ -495,6 +622,8 @@ function RecordRow({
       <LocationLines record={record} definition={definition} />
       <Attribution record={record} />
       <br />
+
+      <ReviewPanel record={record} review={review} badge={badge} />
 
       {isConflict && (
         <p style={styles.muted}>
@@ -706,6 +835,28 @@ function VisitsDueList({ due, user, busy, onOpen }) {
   );
 }
 
+/**
+ * Records a supervisor sent back in the sync that just finished, said apart
+ * from the line of counts and with a way straight to them — the same reason a
+ * resolved conflict gets its own words: a record somebody has to go back to a
+ * household about is not one more number in a row of them.
+ */
+function SentBackNotice({ summary, onShow }) {
+  const count = summary?.rejectionsToFix ?? 0;
+  if (count === 0) return null;
+  return (
+    <p style={styles.notice("warn")}>
+      <strong>
+        A supervisor sent back {count} {count === 1 ? "record" : "records"} for fixing.
+      </strong>{" "}
+      The remarks say what to change.{" "}
+      <button type="button" onClick={onShow}>
+        Show {count === 1 ? "it" : "them"}
+      </button>
+    </p>
+  );
+}
+
 function SyncNotice({ summary }) {
   if (!summary) return null;
 
@@ -770,6 +921,9 @@ function SyncNotice({ summary }) {
   if (summary.resolutionsNoticed) {
     parts.push(`${summary.resolutionsNoticed} changed by a supervisor`);
   }
+  if (summary.rejectionsToFix) {
+    parts.push(`${summary.rejectionsToFix} sent back for fixing`);
+  }
 
   if (parts.length === 0) {
     // A sync that pushed nothing and received nothing still reached the server,
@@ -817,6 +971,9 @@ export default function CaptureScreen() {
   // Why an edit could not be opened, said where the form is.
   const [formNotice, setFormNotice] = useState(null);
   const [records, setRecords] = useState([]);
+  // recordId -> the latest supervisor review this device holds.
+  const [reviews, setReviews] = useState(() => new Map());
+  const [listFilter, setListFilter] = useState(LIST_FILTER.ALL);
   const [pending, setPending] = useState(0);
   const [lastSyncAt, setLastSyncAt] = useState(null);
   const [deviceCounts, setDeviceCounts] = useState(null);
@@ -829,6 +986,7 @@ export default function CaptureScreen() {
 
   const apply = useCallback((loaded) => {
     setRecords(loaded.rows);
+    setReviews(loaded.reviews);
     setPending(loaded.pendingCount);
     setLastSyncAt(loaded.lastSyncAt);
     setDeviceCounts(loaded.deviceCounts);
@@ -1042,9 +1200,18 @@ export default function CaptureScreen() {
 
   const toggleExpanded = (id) => setExpandedId((current) => (current === id ? null : id));
 
+  const showNeedsFixing = () => {
+    setTab(TAB.RECORDS);
+    setListFilter(LIST_FILTER.NEEDS_FIXING);
+  };
+
   // Worked out on every render from what is already in memory, so it changes
   // the moment a record is saved or a sync lands, and at midnight.
   const due = visitsDue({ records, catalog, user, today });
+
+  // The same: a fix saved offline takes its record off this list at once.
+  const toFix = records.filter((record) => needsFixing(record, reviews.get(record.id) ?? null));
+  const shown = listFilter === LIST_FILTER.NEEDS_FIXING ? toFix : records;
 
   return (
     <div style={styles.section}>
@@ -1060,6 +1227,7 @@ export default function CaptureScreen() {
       </div>
 
       <SyncNotice summary={syncSummary} />
+      <SentBackNotice summary={syncSummary} onShow={showNeedsFixing} />
       <OtherWorkerNotice deviceCounts={deviceCounts} />
 
       {error && <p style={styles.error}>{error}</p>}
@@ -1116,14 +1284,43 @@ export default function CaptureScreen() {
           )}
 
           <h3>{listHeading(user, records.length)}</h3>
-          {records.length === 0 ? (
-            <p style={styles.muted}>Nothing captured yet.</p>
+
+          {/* Offline like the rest of the list: built from the reviews the last
+              sync brought and the records on this phone. */}
+          <div style={styles.tabs}>
+            <button
+              type="button"
+              style={styles.tab(listFilter === LIST_FILTER.ALL)}
+              aria-pressed={listFilter === LIST_FILTER.ALL}
+              onClick={() => setListFilter(LIST_FILTER.ALL)}
+            >
+              All
+            </button>
+            <button
+              type="button"
+              style={styles.tab(listFilter === LIST_FILTER.NEEDS_FIXING)}
+              aria-pressed={listFilter === LIST_FILTER.NEEDS_FIXING}
+              onClick={() => setListFilter(LIST_FILTER.NEEDS_FIXING)}
+              aria-label={`Needs fixing: ${toFix.length}`}
+            >
+              Needs fixing
+              {toFix.length > 0 && <span style={styles.countBadge(true)}>{toFix.length}</span>}
+            </button>
+          </div>
+
+          {shown.length === 0 ? (
+            <p style={styles.muted}>
+              {listFilter === LIST_FILTER.NEEDS_FIXING
+                ? "Nothing has been sent back for fixing."
+                : "Nothing captured yet."}
+            </p>
           ) : (
             <ul style={{ listStyle: "none", padding: 0 }}>
-              {records.map((record) => (
+              {shown.map((record) => (
                 <RecordRow
                   key={record.id}
                   record={record}
+                  review={reviews.get(record.id) ?? null}
                   user={user}
                   catalog={catalog}
                   onEdit={handleEdit}

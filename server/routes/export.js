@@ -6,6 +6,7 @@ import { asyncHandler } from "../utils/asyncHandler.js";
 import { SERVER_TIME_FORMAT } from "../sync/serverTime.js";
 import { FORM_TYPE_RE } from "../forms/formRules.js";
 import { calendarDateIn, epochMsFromUnixSeconds } from "../utils/zonedTime.js";
+import { CURRENT_REVIEW_JOIN, REVIEW_STATUS_SQL } from "../reviews/reviewSql.js";
 import {
   CSV_BOM,
   buildColumns,
@@ -72,12 +73,15 @@ const PAGE_SQL = `
          UNIX_TIMESTAMP(r.deleted_at) AS deletedAtEpoch,
          cu.full_name   AS createdByName,
          uu.full_name   AS updatedByName,
+         ${REVIEW_STATUS_SQL} AS reviewStatus,
+         rv.remarks     AS reviewRemarks,
          r.payload,
          DATE_FORMAT(r.updated_at, '${SERVER_TIME_FORMAT}') AS cursorUpdatedAt
     FROM records r
     JOIN users cu      ON cu.id = r.created_by
     LEFT JOIN users uu ON uu.id = r.updated_by
     LEFT JOIN areas ar ON ar.id = r.area_id
+    ${CURRENT_REVIEW_JOIN}
    WHERE r.organization_id = ?
      AND r.form_type = ?
      AND (? = 1 OR r.deleted_at IS NULL)
@@ -196,6 +200,8 @@ router.get(
                   deletedAtMs: epochMsFromUnixSeconds(row.deletedAtEpoch),
                   createdByName: row.createdByName,
                   updatedByName: row.updatedByName,
+                  reviewStatus: row.reviewStatus,
+                  reviewRemarks: row.reviewRemarks,
                   payload: row.payload,
                 },
                 columns,

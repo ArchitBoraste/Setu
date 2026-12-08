@@ -8,6 +8,7 @@ import adminRoutes from "./routes/admin.js";
 import formRoutes from "./routes/forms.js";
 import dashboardRoutes from "./routes/dashboard.js";
 import exportRoutes from "./routes/export.js";
+import { recordReviewRoutes, reviewQueueRoutes } from "./routes/reviews.js";
 
 // Last-resort visibility. `node --watch` clears the terminal when it restarts
 // a crashed process, so without these a fatal error can scroll away before it
@@ -88,6 +89,12 @@ app.use("/api/admin", adminRoutes);
 // read-only; supervisors and admins, re-checked in the database per request.
 app.use("/api/dashboard", dashboardRoutes);
 app.use("/api/export", exportRoutes);
+// Supervisor review: approve, or reject with remarks, one version of a record.
+// Online-only and supervisors and admins only, like /api/conflicts; each route
+// applies its own checks (see routes/reviews.js). A review never writes to
+// records. Workers learn of decisions through GET /api/sync/reviews.
+app.use("/api/records", recordReviewRoutes);
+app.use("/api/reviews", reviewQueueRoutes);
 
 // 404 handler — anything not matched above
 app.use((req, res) => {

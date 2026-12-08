@@ -144,6 +144,10 @@ export function bucketVisits(rows, today) {
 
 const toCount = (value) => Number(value ?? 0);
 
+export function emptyReviewCounts() {
+  return { pending: 0, approved: 0, rejected: 0 };
+}
+
 /**
  * One row per area of the organisation, plus "No area" when anything is filed
  * there, with the totals as the sum of the rows.
@@ -162,14 +166,18 @@ const toCount = (value) => Number(value ?? 0);
  * @param {Array<{ areaId, households, createdLast7Days, changedLast7Days }>} input.recordCounts
  * @param {Array<{ areaId, openConflicts }>} input.conflictCounts
  * @param {Map} input.visits  from bucketVisits
+ * @param {Array<{ areaId, pending, approved, rejected }>} [input.reviewCounts]
+ *        live records by review status, decided by reviews/reviewSql.js — the
+ *        same rule the review queue and every phone apply
  */
-export function assembleAreas({ areas, recordCounts, conflictCounts, visits }) {
+export function assembleAreas({ areas, recordCounts, conflictCounts, visits, reviewCounts }) {
   const blank = () => ({
     households: 0,
     createdLast7Days: 0,
     changedLast7Days: 0,
     openConflicts: 0,
     visits: emptyVisitCounts(),
+    reviews: emptyReviewCounts(),
   });
 
   const byArea = new Map();
@@ -192,6 +200,13 @@ export function assembleAreas({ areas, recordCounts, conflictCounts, visits }) {
   for (const [areaId, counts] of visits ?? new Map()) {
     entry(areaId).visits = { ...counts };
   }
+  for (const row of reviewCounts ?? []) {
+    entry(row.areaId).reviews = {
+      pending: toCount(row.pending),
+      approved: toCount(row.approved),
+      rejected: toCount(row.rejected),
+    };
+  }
 
   const rows = (areas ?? []).map((area) => ({
     areaId: area.id,
@@ -211,6 +226,7 @@ export function assembleAreas({ areas, recordCounts, conflictCounts, visits }) {
     totals.changedLast7Days += row.changedLast7Days;
     totals.openConflicts += row.openConflicts;
     for (const group of Object.keys(totals.visits)) totals.visits[group] += row.visits[group];
+    for (const status of Object.keys(totals.reviews)) totals.reviews[status] += row.reviews[status];
   }
 
   return { rows, totals };

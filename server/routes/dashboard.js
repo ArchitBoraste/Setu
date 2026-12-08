@@ -5,6 +5,7 @@ import { requireAuth, requireLiveRole, requireRole } from "../middleware/auth.js
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { SERVER_TIME_FORMAT } from "../sync/serverTime.js";
 import { calendarDateIn, epochMsFromUnixSeconds, isoInZone } from "../utils/zonedTime.js";
+import { CURRENT_REVIEW_JOIN, REVIEW_STATUS_SQL } from "../reviews/reviewSql.js";
 import {
   ACTIVITY_WINDOW_DAYS,
   ageSeconds,
@@ -118,6 +119,24 @@ router.get(
           [organizationId]
         );
 
+        // Live records by review status, per area: the rule every other
+        // reader applies (reviews/reviewSql.js) — the latest review of the
+        // version each record holds now, and pending without one. So these
+        // three numbers add up to the households above, and each is what the
+        // queue's tab of the same name would list. Deleted records are not in
+        // the queue and are not counted here.
+        const [reviewCounts] = await conn.query(
+          `SELECT r.area_id AS areaId,
+                  SUM(${REVIEW_STATUS_SQL} = 'pending')  AS pending,
+                  SUM(${REVIEW_STATUS_SQL} = 'approved') AS approved,
+                  SUM(${REVIEW_STATUS_SQL} = 'rejected') AS rejected
+             FROM records r
+             ${CURRENT_REVIEW_JOIN}
+            WHERE r.organization_id = ? AND r.deleted_at IS NULL
+            GROUP BY r.area_id`,
+          [organizationId]
+        );
+
         // Every published version, read once: the follow-up fields come from
         // here, and so do the titles for form usage and the export's choices.
         const [definitions] = await conn.query(
@@ -208,6 +227,7 @@ router.get(
           recordCounts,
           conflictCounts,
           visits: bucketVisits(visitRows, today),
+          reviewCounts,
         });
 
         const oldestEpochs = conflictCounts
@@ -232,6 +252,8 @@ router.get(
             createdLast7Days: totals.createdLast7Days,
             changedLast7Days: totals.changedLast7Days,
             visits: totals.visits,
+            // { pending, approved, rejected }, over live records.
+            reviews: totals.reviews,
           },
           conflicts: {
             open: totals.openConflicts,

@@ -104,6 +104,15 @@ function Totals({ data }) {
       />
       <Tile value={totals.visits.overdue} label="Visits overdue" />
       <Tile value={totals.visits.today} label="Visits due today" />
+      {/* Of the live records, by the review of their CURRENT version: a record
+          edited since its last review is awaiting review again. */}
+      {totals.reviews && (
+        <>
+          <Tile value={totals.reviews.pending} label="Awaiting review" />
+          <Tile value={totals.reviews.rejected} label="Sent back for fixing" />
+          <Tile value={totals.reviews.approved} label="Approved" />
+        </>
+      )}
     </div>
   );
 }
@@ -142,6 +151,8 @@ function AreasTable({ areas }) {
             <th style={{ ...styles.th, ...styles.num }}>Households</th>
             <th style={{ ...styles.th, ...styles.num }}>Changed (7 d)</th>
             <th style={{ ...styles.th, ...styles.num }}>Open conflicts</th>
+            <th style={{ ...styles.th, ...styles.num }}>Awaiting review</th>
+            <th style={{ ...styles.th, ...styles.num }}>Sent back</th>
             <th style={{ ...styles.th, ...styles.num, color: COLOUR.overdue }}>Overdue</th>
             <th style={{ ...styles.th, ...styles.num, color: COLOUR.today }}>Today</th>
             <th style={{ ...styles.th, ...styles.num, color: COLOUR.next7Days }}>Next 7 days</th>
@@ -159,6 +170,8 @@ function AreasTable({ areas }) {
               </td>
               <td style={{ ...styles.td, ...styles.num }}>{area.changedLast7Days}</td>
               <td style={{ ...styles.td, ...styles.num }}>{area.openConflicts}</td>
+              <td style={{ ...styles.td, ...styles.num }}>{area.reviews?.pending ?? "—"}</td>
+              <td style={{ ...styles.td, ...styles.num }}>{area.reviews?.rejected ?? "—"}</td>
               <td style={{ ...styles.td, ...styles.num }}>{area.visits.overdue}</td>
               <td style={{ ...styles.td, ...styles.num }}>{area.visits.today}</td>
               <td style={{ ...styles.td, ...styles.num }}>

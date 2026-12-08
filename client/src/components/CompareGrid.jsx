@@ -31,6 +31,7 @@ const styles = {
     marginTop: "0.5rem",
     padding: "0.5rem",
     background: "#fafafa",
+    color: "#111",
     border: "1px solid #eee",
   },
   head: { fontWeight: 600 },

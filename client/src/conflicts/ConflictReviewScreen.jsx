@@ -41,6 +41,7 @@ const styles = {
     marginTop: "0.5rem",
     padding: "0.5rem",
     background: "#fafafa",
+    color: "#111",
     border: "1px solid #eee",
   },
   mergeGrid: {
@@ -51,6 +52,7 @@ const styles = {
     marginTop: "0.5rem",
     padding: "0.5rem",
     background: "#fffbeb",
+    color: "#111",
     border: "1px solid #b45309",
   },
   head: { fontWeight: 600 },
@@ -61,6 +63,7 @@ const styles = {
     fontSize: 14,
     border: `1px solid ${tone === "warn" ? "#b45309" : "#ccc"}`,
     background: tone === "warn" ? "#fffbeb" : "#f6f6f6",
+    color: "#111",
   }),
   chosen: { outline: "2px solid #b45309" },
   // Explicit colours, not the browser's button defaults. Under a dark colour
@@ -74,6 +77,7 @@ const styles = {
     border: "1px solid #b91c1c",
     borderRadius: 4,
     background: "#fef2f2",
+    color: "#111",
     fontSize: 14,
   },
   danger: { color: "#7f1d1d" },

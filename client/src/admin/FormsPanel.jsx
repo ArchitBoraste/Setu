@@ -43,6 +43,7 @@ const local = {
     padding: "0.5rem 0.75rem",
     marginBottom: "0.5rem",
     background: "#fcfcfc",
+    color: "#111",
   },
   fieldCardError: { borderColor: "#b91c1c" },
   problem: { color: "#b91c1c", fontSize: 13, margin: "0.25rem 0 0" },
@@ -53,6 +54,7 @@ const local = {
     padding: "0.75rem",
     marginTop: "0.75rem",
     background: "#fff",
+    color: "#111",
   },
   code: { fontFamily: "monospace", fontSize: 13 },
 };

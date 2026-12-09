@@ -1,11 +1,14 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  DEFAULT_ANALYTICS_UTC_OFFSET,
   DEFAULT_APP_TIMEZONE,
   calendarDateIn,
   epochMsFromUnixSeconds,
+  formatUtcOffset,
   isValidTimeZone,
   isoInZone,
+  parseUtcOffset,
 } from "../utils/zonedTime.js";
 
 const KOLKATA = "Asia/Kolkata";
@@ -75,6 +78,38 @@ describe("isValidTimeZone", () => {
     assert.equal(isValidTimeZone("   "), false);
     assert.equal(isValidTimeZone(null), false);
     assert.equal(isValidTimeZone(330), false);
+  });
+});
+
+describe("parseUtcOffset / formatUtcOffset", () => {
+  test("India's default and other whole offsets", () => {
+    assert.equal(DEFAULT_ANALYTICS_UTC_OFFSET, "+05:30");
+    assert.equal(parseUtcOffset("+05:30"), 330);
+    assert.equal(parseUtcOffset("+05:45"), 345); // Nepal
+    assert.equal(parseUtcOffset("-03:00"), -180);
+    assert.equal(parseUtcOffset("+14:00"), 840);
+  });
+
+  test("zero is zero whichever sign it is written with", () => {
+    assert.equal(parseUtcOffset("+00:00"), 0);
+    assert.ok(Object.is(parseUtcOffset("-00:00"), 0));
+  });
+
+  test("anything not written ±HH:MM, or beyond ±14:00, is refused", () => {
+    for (const bad of ["05:30", "+5:30", "+0530", "IST", "Asia/Kolkata", "+05:60", "+14:30", "-15:00", "", " +05:30", null, undefined, 330]) {
+      assert.equal(parseUtcOffset(bad), null, JSON.stringify(bad));
+    }
+  });
+
+  test("format is the inverse of parse", () => {
+    for (const text of ["+05:30", "+05:45", "-03:00", "+00:00", "+14:00", "-09:30"]) {
+      assert.equal(formatUtcOffset(parseUtcOffset(text)), text);
+    }
+  });
+
+  test("agrees with what isoInZone measures for India", () => {
+    const offset = isoInZone(at("2026-11-16T13:12:07.123Z"), KOLKATA).slice(-6);
+    assert.equal(offset, formatUtcOffset(parseUtcOffset(DEFAULT_ANALYTICS_UTC_OFFSET)));
   });
 });
 

@@ -1,11 +1,20 @@
-import { useCallback, useEffect, useState } from "react";
+import { Component, Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { ApiError, NetworkError, NotAuthenticatedError } from "../lib/api.js";
-import { downloadRecordsCsv, getDashboard } from "./dashboardService.js";
+import { downloadRecords, getDashboard } from "./dashboardService.js";
 import { barPercent, formatAge, zonedShort } from "./dashboardFormat.js";
 
+// The charts, filters and printable report: Chart.js and everything drawn
+// with it, loaded only when a supervisor's dashboard is on screen and online.
+// One import() of one module, so it all lands in one chunk (reporting-*.js),
+// which the service worker does not precache (see vite.config.js). This line
+// is all the field worker's app shell carries of it.
+const AnalyticsSection = lazy(() => import("./reporting/reporting.jsx"));
+
 // Temporary dashboard screen, matching the rest of the app: minimal inline
-// styling, plain tables and CSS bars, no chart library. A teammate builds the
-// real UI later.
+// styling, plain tables and CSS bars. The Chart.js charts and the printable
+// report live in ./reporting and are loaded lazily, so none of that library is
+// in the bundle every field worker downloads. A teammate builds the real UI
+// later.
 //
 // Drawn for supervisors and admins — a choice about what to RENDER. What keeps
 // anyone else out is the server: /api/dashboard and /api/export check the role
@@ -258,11 +267,11 @@ function ExportPanel({ forms }) {
   // in it falls back to the first rather than exporting a form not shown.
   const formType = forms.some((form) => form.formType === chosen) ? chosen : forms[0].formType;
 
-  async function handleDownload() {
+  async function handleDownload(format) {
     setBusy(true);
     setNotice(null);
     try {
-      const { filename, bytes } = await downloadRecordsCsv(formType, { includeDeleted });
+      const { filename, bytes } = await downloadRecords(formType, { includeDeleted, format });
       setNotice({ tone: "ok", text: `Saved ${filename} (${Math.max(1, Math.round(bytes / 1024))} KB).` });
     } catch (error) {
       setNotice({ tone: "warn", text: describe(error) });
@@ -292,14 +301,17 @@ function ExportPanel({ forms }) {
           />{" "}
           Include deleted records
         </label>
-        <button onClick={handleDownload} disabled={busy || !formType}>
+        <button onClick={() => handleDownload("csv")} disabled={busy || !formType}>
           {busy ? "Downloading…" : "Download CSV"}
+        </button>
+        <button onClick={() => handleDownload("xlsx")} disabled={busy || !formType}>
+          Download Excel
         </button>
       </div>
       <p style={styles.muted}>
         Every version of {forms.find((f) => f.formType === formType)?.title ?? "the form"}, one
-        column per question. The file holds households&rsquo; answers: keep it where only the
-        people who need it can open it.
+        column per question; the Excel file adds a Summary sheet. Either file holds
+        households&rsquo; answers: keep it where only the people who need it can open it.
       </p>
       {notice && (
         <p role={notice.tone === "warn" ? "alert" : "status"} style={styles.notice(notice.tone)}>
@@ -308,6 +320,35 @@ function ExportPanel({ forms }) {
       )}
     </>
   );
+}
+
+/**
+ * Catches a reporting chunk that could not be fetched (the connection dropped
+ * between the dashboard and the chunk, or this tab runs an older build whose
+ * chunk the server no longer has). The tables above keep working; only the
+ * charts are missing, and the page says why.
+ */
+class ChartsBoundary extends Component {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error) {
+    console.error("Charts could not be loaded:", error);
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <p role="alert" style={styles.notice("warn")}>
+        The charts could not be loaded. Check the connection, then{" "}
+        <button onClick={() => window.location.reload()}>Reload</button>. If Setu has just been
+        updated, reload from the update prompt.
+      </p>
+    );
+  }
 }
 
 /**
@@ -381,6 +422,13 @@ function DashboardPanels() {
     <>
       {header}
       <Totals data={data} />
+
+      <h3>Charts</h3>
+      <ChartsBoundary>
+        <Suspense fallback={<p style={styles.muted}>Loading charts…</p>}>
+          <AnalyticsSection dashboard={data} describeError={describe} />
+        </Suspense>
+      </ChartsBoundary>
 
       <h3>Areas</h3>
       <p style={styles.muted}>

@@ -1,5 +1,12 @@
 import "dotenv/config";
-import { DEFAULT_APP_TIMEZONE, isValidTimeZone } from "../utils/zonedTime.js";
+import {
+  DEFAULT_ANALYTICS_UTC_OFFSET,
+  DEFAULT_APP_TIMEZONE,
+  formatUtcOffset,
+  isValidTimeZone,
+  isoInZone,
+  parseUtcOffset,
+} from "../utils/zonedTime.js";
 
 // fail at boot if something is missing, instead of getting undefined at runtime
 const required = ["DB_HOST", "DB_USER", "DB_NAME", "JWT_SECRET"];
@@ -21,6 +28,29 @@ if (!isValidTimeZone(appTimeZone)) {
   process.exit(1);
 }
 
+// The offset the analytics charts count days in, inside MySQL, where a named
+// zone needs time zone tables a Windows install does not have (see
+// utils/zonedTime.js). Refused at boot for the same reason as APP_TIMEZONE.
+const analyticsUtcOffsetText = process.env.ANALYTICS_UTC_OFFSET?.trim() || DEFAULT_ANALYTICS_UTC_OFFSET;
+const analyticsUtcOffsetMinutes = parseUtcOffset(analyticsUtcOffsetText);
+
+if (analyticsUtcOffsetMinutes === null) {
+  console.error(`ANALYTICS_UTC_OFFSET must be written like +05:30, got "${analyticsUtcOffsetText}"`);
+  process.exit(1);
+}
+
+// Two settings that should name the same clock. If they part, the charts file
+// a record under one day while visits due count "today" as another. A warning,
+// not a refusal: a zone with daylight saving disagrees with any fixed offset
+// for half the year, and that is a choice an operator may make knowingly.
+const appZoneOffsetNow = isoInZone(Date.now(), appTimeZone).slice(-6);
+if (appZoneOffsetNow !== formatUtcOffset(analyticsUtcOffsetMinutes)) {
+  console.warn(
+    `[config] ANALYTICS_UTC_OFFSET ${formatUtcOffset(analyticsUtcOffsetMinutes)} differs from ` +
+      `APP_TIMEZONE ${appTimeZone} (${appZoneOffsetNow} now): chart days and "today" will disagree.`
+  );
+}
+
 export const config = {
   port: Number(process.env.PORT) || 5000,
   db: {
@@ -36,4 +66,5 @@ export const config = {
     refreshDays: Number(process.env.REFRESH_TOKEN_DAYS) || 30,
   },
   appTimeZone,
+  analyticsUtcOffsetMinutes,
 };

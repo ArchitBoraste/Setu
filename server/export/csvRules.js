@@ -253,9 +253,10 @@ export function flattenRecord(record, columns, { timeZone }) {
 }
 
 /**
- * "setu-household_survey-2026-11-16.csv". The form type has already passed
- * FORM_TYPE_RE ([a-z0-9_]), so it is safe inside a quoted header value as it is.
+ * "setu-household_survey-2026-11-16.csv", or .xlsx. The form type has already
+ * passed FORM_TYPE_RE ([a-z0-9_]), so it is safe inside a quoted header value
+ * as it is.
  */
-export function exportFilename(formType, today) {
-  return `setu-${formType}-${today}.csv`;
+export function exportFilename(formType, today, extension = "csv") {
+  return `setu-${formType}-${today}.${extension}`;
 }

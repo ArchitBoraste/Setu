@@ -1,11 +1,12 @@
 import express from "express";
+import { PassThrough, pipeline } from "node:stream";
 import { pool } from "../db/index.js";
 import { config } from "../config/env.js";
 import { requireAuth, requireLiveRole, requireRole } from "../middleware/auth.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { SERVER_TIME_FORMAT } from "../sync/serverTime.js";
 import { FORM_TYPE_RE } from "../forms/formRules.js";
-import { calendarDateIn, epochMsFromUnixSeconds } from "../utils/zonedTime.js";
+import { calendarDateIn, epochMsFromUnixSeconds, isoInZone } from "../utils/zonedTime.js";
 import { CURRENT_REVIEW_JOIN, REVIEW_STATUS_SQL } from "../reviews/reviewSql.js";
 import {
   CSV_BOM,
@@ -15,14 +16,15 @@ import {
   flattenRecord,
   headerRow,
 } from "../export/csvRules.js";
+import { createRecordsWorkbook } from "../export/xlsxWriter.js";
 
-// One form's records as a CSV file, for a supervisor's spreadsheet.
+// One form's records as a file for a supervisor's spreadsheet: CSV, or Excel.
 //
 // Supervisors and admins only, re-checked in the database on every request,
 // like the dashboard: this hands over the organisation's household answers in
 // one file, which is exactly what a demoted or deactivated account must lose at
 // once. It widens nothing — a supervisor already pulls the whole organisation
-// onto their phone — but a CSV leaves the app's control entirely once saved,
+// onto their phone — but a file leaves the app's control entirely once saved,
 // so where it goes after that is the supervisor's responsibility.
 //
 // Online-only and read-only. Nothing a field worker does passes through here.
@@ -38,6 +40,10 @@ import {
 // snapshot every page reads the database as it stood when the export began:
 // no duplicates, no skips. The cost is one pooled connection held until the
 // last page is written — see the known gap noted in CLAUDE.md.
+//
+// The two formats share everything up to the bytes: the query string, the
+// snapshot, the columns (csvRules.buildColumns), the pages and each row's
+// cells (csvRules.flattenRecord). Only the writer differs.
 
 const router = express.Router();
 
@@ -48,6 +54,8 @@ router.use(
 );
 
 const PAGE_SIZE = 500;
+
+const XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 // Sorts before every value DATE_FORMAT can produce, so the first page uses the
 // same query as every other (the conflict queue does the same).
@@ -108,27 +116,105 @@ function writable(res) {
 
 // One line per export, whatever its outcome. Who, which form, how many rows —
 // never a value from a record, so the log does not become a copy of the data.
-function logExport(req, { formType, includeDeleted, rows, outcome }) {
+function logExport(req, { format, formType, includeDeleted, rows, outcome }) {
   console.log(
     `[export] user=${req.user.id} formType=${formType} includeDeleted=${includeDeleted} ` +
-      `rows=${rows} outcome=${outcome}`
+      `rows=${rows} outcome=${outcome} format=${format}`
   );
+}
+
+/** ?formType=household_survey[&includeDeleted=1|0], the same for both formats. */
+function parseExportQuery(query) {
+  const { formType, includeDeleted } = query;
+  if (typeof formType !== "string" || !FORM_TYPE_RE.test(formType)) {
+    return { error: "formType must be a form type such as household_survey." };
+  }
+  // Only "1" and "0" (or absent). A typo such as includeDeleted=yes would
+  // otherwise quietly produce a file without the deleted rows its reader
+  // believes it has.
+  if (includeDeleted !== undefined && includeDeleted !== "0" && includeDeleted !== "1") {
+    return { error: "includeDeleted must be 1 or 0." };
+  }
+  return { formType, includeDeleted: includeDeleted === "1" };
+}
+
+/**
+ * Inside the export's snapshot: the form's published versions and the
+ * database's clock. null when no version is published — the same answer for a
+ * form that exists only in another organisation as for one that exists nowhere.
+ */
+async function readExportContext(conn, { organizationId, formType }) {
+  const [definitions] = await conn.query(
+    `SELECT version, title, fields
+       FROM form_definitions
+      WHERE organization_id = ? AND form_type = ? AND status = 'published'`,
+    [organizationId, formType]
+  );
+  if (definitions.length === 0) return null;
+
+  // The file is named for APP_TIMEZONE's today by the database's clock, the
+  // same clock and zone the dashboard uses.
+  const [[clock]] = await conn.query(`SELECT UNIX_TIMESTAMP(NOW(3)) AS nowEpoch`);
+  const nowMs = epochMsFromUnixSeconds(clock.nowEpoch);
+  const latest = definitions.reduce((a, b) => (b.version > a.version ? b : a));
+
+  return {
+    definitions,
+    formTitle: latest.title ?? null,
+    nowMs,
+    today: calendarDateIn(nowMs, config.appTimeZone),
+  };
+}
+
+/**
+ * The export's records, a page at a time, shaped for csvRules.flattenRecord.
+ * Each page is asked for only when the caller comes back for it, so a caller
+ * that waits for the socket between pages paces the database by the download.
+ * `stopped` is checked before every read: a client that has gone costs no
+ * further query.
+ */
+async function* recordPages(conn, { organizationId, formType, includeDeleted, stopped }) {
+  let cursor = { updatedAt: EPOCH_CURSOR, id: "" };
+  for (;;) {
+    if (stopped()) return;
+    const [page] = await conn.query(PAGE_SQL, [
+      organizationId,
+      formType,
+      includeDeleted ? 1 : 0,
+      cursor.updatedAt,
+      cursor.updatedAt,
+      cursor.id,
+      PAGE_SIZE,
+    ]);
+    if (page.length === 0) return;
+
+    yield page.map((row) => ({
+      id: row.id,
+      areaName: row.areaName,
+      formVersion: row.formVersion,
+      createdAtMs: epochMsFromUnixSeconds(row.createdAtEpoch),
+      updatedAtMs: epochMsFromUnixSeconds(row.updatedAtEpoch),
+      deletedAtMs: epochMsFromUnixSeconds(row.deletedAtEpoch),
+      createdByName: row.createdByName,
+      updatedByName: row.updatedByName,
+      reviewStatus: row.reviewStatus,
+      reviewRemarks: row.reviewRemarks,
+      payload: row.payload,
+    }));
+
+    const last = page[page.length - 1];
+    cursor = { updatedAt: last.cursorUpdatedAt, id: last.id };
+    if (page.length < PAGE_SIZE) return;
+  }
 }
 
 router.get(
   "/records.csv",
   asyncHandler(async (req, res) => {
-    const { formType, includeDeleted: includeDeletedParam } = req.query;
-    if (typeof formType !== "string" || !FORM_TYPE_RE.test(formType)) {
-      return res.status(400).json({ error: "formType must be a form type such as household_survey." });
-    }
-    // Only "1" and "0" (or absent). A typo such as includeDeleted=yes would
-    // otherwise quietly produce a file without the deleted rows its reader
-    // believes it has.
-    if (includeDeletedParam !== undefined && includeDeletedParam !== "0" && includeDeletedParam !== "1") {
-      return res.status(400).json({ error: "includeDeleted must be 1 or 0." });
-    }
-    const includeDeleted = includeDeletedParam === "1";
+    const query = parseExportQuery(req.query);
+    if (query.error) return res.status(400).json({ error: query.error });
+    const { formType, includeDeleted } = query;
+    const log = (rows, outcome) => logExport(req, { format: "csv", formType, includeDeleted, rows, outcome });
 
     const conn = await pool.getConnection();
     let rows = 0;
@@ -141,30 +227,18 @@ router.get(
     try {
       await conn.query("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY");
       try {
-        const [definitions] = await conn.query(
-          `SELECT version, fields
-             FROM form_definitions
-            WHERE organization_id = ? AND form_type = ? AND status = 'published'`,
-          [req.user.organizationId, formType]
-        );
-        if (definitions.length === 0) {
+        const context = await readExportContext(conn, { organizationId: req.user.organizationId, formType });
+        if (!context) {
           await conn.rollback();
-          // The same answer for a form that exists only in another
-          // organisation as for one that exists nowhere.
           return res.status(404).json({ error: `No published form called "${formType}".` });
         }
 
-        // The file is named for APP_TIMEZONE's today by the database's clock,
-        // the same clock and zone the dashboard uses.
-        const [[clock]] = await conn.query(`SELECT UNIX_TIMESTAMP(NOW(3)) AS nowEpoch`);
-        const today = calendarDateIn(epochMsFromUnixSeconds(clock.nowEpoch), config.appTimeZone);
-
-        const columns = buildColumns(definitions, { includeDeleted });
+        const columns = buildColumns(context.definitions, { includeDeleted });
 
         res.status(200);
         res.set({
           "Content-Type": "text/csv; charset=utf-8",
-          "Content-Disposition": `attachment; filename="${exportFilename(formType, today)}"`,
+          "Content-Disposition": `attachment; filename="${exportFilename(formType, context.today)}"`,
           // Stops a browser from second-guessing text/csv into something it
           // renders. The /api prefix already sets Cache-Control: no-store.
           "X-Content-Type-Options": "nosniff",
@@ -172,50 +246,21 @@ router.get(
         started = true;
         res.write(CSV_BOM + headerRow(columns));
 
-        let cursor = { updatedAt: EPOCH_CURSOR, id: "" };
-        for (;;) {
+        for await (const page of recordPages(conn, {
+          organizationId: req.user.organizationId,
+          formType,
+          includeDeleted,
+          stopped: () => clientGone,
+        })) {
           if (clientGone) break;
 
-          const [page] = await conn.query(PAGE_SQL, [
-            req.user.organizationId,
-            formType,
-            includeDeleted ? 1 : 0,
-            cursor.updatedAt,
-            cursor.updatedAt,
-            cursor.id,
-            PAGE_SIZE,
-          ]);
-          if (page.length === 0) break;
-
           let chunk = "";
-          for (const row of page) {
-            chunk += csvRow(
-              flattenRecord(
-                {
-                  id: row.id,
-                  areaName: row.areaName,
-                  formVersion: row.formVersion,
-                  createdAtMs: epochMsFromUnixSeconds(row.createdAtEpoch),
-                  updatedAtMs: epochMsFromUnixSeconds(row.updatedAtEpoch),
-                  deletedAtMs: epochMsFromUnixSeconds(row.deletedAtEpoch),
-                  createdByName: row.createdByName,
-                  updatedByName: row.updatedByName,
-                  reviewStatus: row.reviewStatus,
-                  reviewRemarks: row.reviewRemarks,
-                  payload: row.payload,
-                },
-                columns,
-                { timeZone: config.appTimeZone }
-              )
-            );
+          for (const record of page) {
+            chunk += csvRow(flattenRecord(record, columns, { timeZone: config.appTimeZone }));
           }
           rows += page.length;
 
-          const last = page[page.length - 1];
-          cursor = { updatedAt: last.cursorUpdatedAt, id: last.id };
-
           if (!res.write(chunk)) await writable(res);
-          if (page.length < PAGE_SIZE) break;
         }
 
         await conn.commit();
@@ -225,7 +270,7 @@ router.get(
       }
     } catch (error) {
       if (started) {
-        logExport(req, { formType, includeDeleted, rows, outcome: "failed" });
+        log(rows, "failed");
         // The header is gone, so no error status can follow. Destroying the
         // socket ends the chunked body without its terminator, which every
         // HTTP client reports as a failed download — the alternative, ending
@@ -242,11 +287,138 @@ router.get(
     }
 
     if (clientGone) {
-      logExport(req, { formType, includeDeleted, rows, outcome: "aborted" });
+      log(rows, "aborted");
       return;
     }
     res.end();
-    logExport(req, { formType, includeDeleted, rows, outcome: "completed" });
+    log(rows, "completed");
+  })
+);
+
+// The same rows as /records.csv, as an Excel workbook with a Summary sheet.
+// See export/xlsxRules.js for the cell types and why no formula guard is
+// needed, and export/xlsxWriter.js for the streaming writer.
+//
+// PACED LIKE THE CSV, with one more stage in between. exceljs turns each row
+// into XML and hands it to a zip compressor, whose output is piped to the
+// socket; neither stage waits on the socket by itself. So after every page the
+// route waits until the socket has drained before asking MySQL for the next:
+// at most about a page is ever held between the database and the client.
+//
+// The DB connection is released before the workbook is finished: the Summary
+// is counted from the rows as they were written, so the zip's last stage needs
+// nothing more from the database.
+router.get(
+  "/records.xlsx",
+  asyncHandler(async (req, res) => {
+    const query = parseExportQuery(req.query);
+    if (query.error) return res.status(400).json({ error: query.error });
+    const { formType, includeDeleted } = query;
+    const log = (rows, outcome) => logExport(req, { format: "xlsx", formType, includeDeleted, rows, outcome });
+
+    const conn = await pool.getConnection();
+    let rows = 0;
+    let started = false;
+    let clientGone = false;
+    let book = null;
+    let context = null;
+    let delivered = null;
+    res.on("close", () => {
+      if (!res.writableFinished) clientGone = true;
+    });
+
+    try {
+      await conn.query("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY");
+      try {
+        context = await readExportContext(conn, { organizationId: req.user.organizationId, formType });
+        if (!context) {
+          await conn.rollback();
+          return res.status(404).json({ error: `No published form called "${formType}".` });
+        }
+
+        const columns = buildColumns(context.definitions, { includeDeleted });
+
+        res.status(200);
+        res.set({
+          "Content-Type": XLSX_CONTENT_TYPE,
+          "Content-Disposition": `attachment; filename="${exportFilename(formType, context.today, "xlsx")}"`,
+          "X-Content-Type-Options": "nosniff",
+        });
+        started = true;
+
+        // pipeline, not zip.pipe(res): if the client leaves, pipeline destroys
+        // both ends and reports it once, instead of the zip writing into a dead
+        // socket and raising an error event nobody listens for.
+        const out = new PassThrough();
+        delivered = new Promise((resolve, reject) => {
+          pipeline(out, res, (error) => (error ? reject(error) : resolve()));
+        });
+        // Awaited below; this only stops an early exit from leaving it unobserved.
+        delivered.catch(() => {});
+
+        book = createRecordsWorkbook(out, { columns, timeZone: config.appTimeZone });
+
+        for await (const page of recordPages(conn, {
+          organizationId: req.user.organizationId,
+          formType,
+          includeDeleted,
+          stopped: () => clientGone,
+        })) {
+          if (clientGone) break;
+          book.addRecords(page);
+          rows += page.length;
+          if (res.writableNeedDrain) await writable(res);
+        }
+
+        await conn.commit();
+      } catch (error) {
+        await conn.rollback().catch(() => {});
+        throw error;
+      }
+    } catch (error) {
+      if (started) {
+        log(rows, "failed");
+        // As for the CSV: a truncated zip must fail as a download, not arrive
+        // looking whole (Excel would call it corrupt, or worse, open it).
+        console.error(`[error] ${req.method} ${req.originalUrl}`, error);
+        res.destroy();
+        return;
+      }
+      throw error;
+    } finally {
+      conn.release();
+    }
+
+    if (clientGone) {
+      log(rows, "aborted");
+      return;
+    }
+
+    try {
+      // The race: if the client goes while the zip is being finished, the
+      // workbook's own promise never settles (its stream will not finish), but
+      // `delivered` rejects at once.
+      await Promise.race([
+        book.finish({
+          formType,
+          formTitle: context.formTitle,
+          includeDeleted,
+          generatedAt: isoInZone(context.nowMs, config.appTimeZone),
+        }),
+        delivered,
+      ]);
+      await delivered;
+    } catch (error) {
+      if (clientGone) {
+        log(rows, "aborted");
+        return;
+      }
+      log(rows, "failed");
+      console.error(`[error] ${req.method} ${req.originalUrl}`, error);
+      res.destroy();
+      return;
+    }
+    log(rows, "completed");
   })
 );
 

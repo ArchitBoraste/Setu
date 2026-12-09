@@ -116,6 +116,44 @@ export function isoInZone(epochMs, timeZone) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Fixed offsets
+// ---------------------------------------------------------------------------
+
+// The analytics charts group records by day INSIDE MySQL, where a named zone
+// is out of reach: CONVERT_TZ(..., 'Asia/Kolkata') needs the time zone tables
+// loaded, and a stock Windows MySQL install has none, so it returns NULL and
+// every record falls out of every day. A fixed offset is plain arithmetic on
+// UNIX_TIMESTAMP and works on any install. India has no daylight saving, so
+// for the default zone the two never disagree; config/env.js warns at boot if
+// APP_TIMEZONE and ANALYTICS_UTC_OFFSET disagree now.
+
+export const DEFAULT_ANALYTICS_UTC_OFFSET = "+05:30";
+
+const UTC_OFFSET_RE = /^([+-])(\d{2}):(\d{2})$/;
+const MAX_OFFSET_MINUTES = 14 * 60; // UTC+14:00, Kiribati, is the furthest any zone goes
+
+/** "+05:30" -> 330, "-03:00" -> -180; null for anything else. */
+export function parseUtcOffset(text) {
+  if (typeof text !== "string") return null;
+  const match = UTC_OFFSET_RE.exec(text);
+  if (!match) return null;
+  const hours = Number(match[2]);
+  const minutes = Number(match[3]);
+  if (minutes >= 60) return null;
+  const total = hours * 60 + minutes;
+  if (total > MAX_OFFSET_MINUTES) return null;
+  // -00:00 is 0, not -0: Object.is(-0, 0) is false, and the offset is compared.
+  return match[1] === "-" && total !== 0 ? -total : total;
+}
+
+/** 330 -> "+05:30". The inverse of parseUtcOffset. */
+export function formatUtcOffset(offsetMinutes) {
+  const sign = offsetMinutes < 0 ? "-" : "+";
+  const abs = Math.abs(offsetMinutes);
+  return `${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
+}
+
 /**
  * What MySQL's UNIX_TIMESTAMP() of a DATETIME(3) arrives as, in milliseconds.
  *

@@ -18,7 +18,7 @@ No code in `client/src` may assume the internet exists. If a feature breaks when
 
 Three surfaces are the deliberate exception, online-only by design and saying so on screen: conflict resolution (`client/src/conflicts`, `/api/conflicts`), record review (`client/src/reviews/ReviewQueueScreen.jsx` and `reviewService.js`, `/api/reviews`, `/api/records/:id/review`) and admin (`client/src/admin`, `/api/admin`). All three are privileged decisions that two offline devices would make in an order nobody chose. None is on the path a field worker uses to capture or sync, and none may become one. A worker learns of a review through the sync feed (`/api/sync/reviews`), which only reads.
 
-Supervisor reporting is online-only too, for a gentler reason: the dashboard and CSV export (`client/src/dashboard`, `/api/dashboard`, `/api/export`) decide nothing and write nothing, and a count cached on a phone would look current when it is not. Supervisors and admins only, with `requireLiveRole`. Their times are ISO 8601 in `APP_TIMEZONE` (default Asia/Kolkata), not the sync API's DATETIME text, because nothing reads them back as a cursor and "today" for visits due is that zone's today.
+Supervisor reporting is online-only too, for a gentler reason: the dashboard, its charts and the CSV and Excel exports (`client/src/dashboard`, `/api/dashboard`, `/api/dashboard/analytics`, `/api/export`) decide nothing and write nothing, and a count cached on a phone would look current when it is not. Supervisors and admins only, with `requireLiveRole`. Their times are ISO 8601 in `APP_TIMEZONE` (default Asia/Kolkata), not the sync API's DATETIME text, because nothing reads them back as a cursor and "today" for visits due is that zone's today.
 
 ## Who sees which records: area-based sharing
 
@@ -38,6 +38,13 @@ Supervisor reporting is online-only too, for a gentler reason: the dashboard and
 - **On a device, compare a review with `syncedVersion`, never `version`.** `version` is the phone's own write counter. Any unsent state (pending, rejected, conflict) means "Edited since review".
 - The device keeps **only the latest review per record** (Dexie `reviews`, keyed by `recordId`). `removeAccountFromDevice()` clears it with everything else.
 - The reviews feed uses the pull's window and scope key. A field worker gets reviews of records their pull covers; supervisors and admins get the whole organisation's (unlike resolutions), so their list never shows a false "Pending review".
+
+## Charts, Excel and PDF reports
+
+- **Charts live in one lazy chunk** (`client/src/dashboard/reporting/`, loaded by `React.lazy` from `DashboardScreen.jsx`). `vite.config.js` keeps `reporting-*` out of the precache and caches it at runtime, so field workers never download Chart.js. Nothing outside that folder may import `chart.js`, `react-chartjs-2` or the folder's modules statically, or it lands in every worker's shell.
+- **Analytics days are cut at a fixed UTC offset, `ANALYTICS_UTC_OFFSET` (default `+05:30`), not a named zone.** MySQL's zone tables are usually empty, so `CONVERT_TZ` with `'Asia/Kolkata'` returns NULL. The SQL buckets `(FLOOR(UNIX_TIMESTAMP(created_at)) + offset) DIV 86400`, an integer division so 23:59:59.999 stays on its own day. Keep it equal to `APP_TIMEZONE`'s offset; the server warns at boot if they differ. The pure rules are `server/dashboard/analyticsRules.js`, mirrored for range checks by `client/src/dashboard/reporting/reportRules.js`.
+- **The Excel export has no apostrophe guard, by design.** In exceljs a JavaScript string always becomes a string cell; only a `{ formula }` object becomes a formula, and `server/export/xlsxRules.js` never builds one. Excel does not re-parse stored strings, so `=1+1` stays text, and prefixing `'` would corrupt the value. The CSV guard is needed because a CSV has no cell types.
+- **The PDF report is printed by the browser, not built on the server.** "Download PDF" opens a print layout (`ReportView.jsx`, `report.css`) and calls `window.print()`. pdfkit and pdfmake do not shape Devanagari: conjuncts and vowel signs come out broken. They would also need a Devanagari font shipped and a second, server-side copy of every chart. The browser already shapes the text and draws the charts on screen. The cost is that what you get depends on the browser (see Known gaps).
 
 ## Conventions
 
@@ -99,8 +106,12 @@ Conflicts
 - A worker who dismisses a resolution notice loses the only view they have of the earlier version; it survives in `record_conflicts`, readable by supervisors, not by them.
 
 Reporting
-- A CSV export holds one pooled connection (of ten) and a read snapshot for the whole download, so a slow or stalled client keeps both until its socket closes. A few simultaneous exports could starve sync of connections.
-- An export builds each page of 500 rows in memory before writing it. Payloads may be up to 256 KB, so the worst case is about 128 MB for one page; typical payloads make it well under 1 MB.
+- A CSV or Excel export holds one pooled connection (of ten) and a read snapshot until its last page is read, so a slow or stalled client keeps both until its socket closes. A few simultaneous exports could starve sync of connections.
+- An export builds each page of 500 rows in memory before writing it. Payloads may be up to 256 KB, so the worst case is about 128 MB for one page; typical payloads make it well under 1 MB. The Excel writer also holds roughly a page of zipped output while the socket drains.
+- The analytics date range applies only to records captured in it. Visits due and open conflicts are always "now". Open conflicts count conflicts on records since deleted, as the dashboard tile and the conflict queue do.
+- The charts chunk is not precached. After a deploy, a shell still on the old build asks for its old chunk name. That works if this device cached the chunk earlier. Otherwise the charts show a "could not be loaded" message until the update prompt's Reload installs the new build; a plain page reload keeps the old service worker. The runtime cache keeps only responses typed as JavaScript or CSS, so the SPA fallback's `index.html` (or a captive portal's page) is never stored under a chunk's name.
+- The PDF's running header, footer and "Page X of Y" use `@page` margin boxes (Chrome/Edge 131+). Other browsers print the report without them; the title block and footer note inside the sheet still carry the filters and generated time. Print output has been checked only in Edge.
+- exceljs brings in dependencies with `npm audit` findings: `unzipper` (Zip Slip, used only when reading a workbook, which the server never does), `uuid`, `archiver` and `glob`. Fixing them by force downgrades exceljs to 1.7.0.
 - The dashboard's "last change" for a worker is the latest `updated_at` among records whose last accepted change was theirs. `records` keeps no history, so a change someone else has since overwritten no longer counts: the value can be older than their real last change, never newer.
 - "Households" on the dashboard counts every live record of every form type.
 - A downloaded CSV is the organisation's household data in a file the app no longer controls. The server logs who exported which form and how many rows, nothing more.

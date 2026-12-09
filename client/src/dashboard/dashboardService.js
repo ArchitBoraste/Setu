@@ -12,7 +12,8 @@ import { filenameFromDisposition } from "./dashboardFormat.js";
 // Not on any field worker's path: capture and sync never import this file.
 
 const DASHBOARD_PATH = "/api/dashboard";
-const EXPORT_PATH = "/api/export/records.csv";
+// The same rows and filters either way; see server/routes/export.js.
+const EXPORT_PATHS = { csv: "/api/export/records.csv", xlsx: "/api/export/records.xlsx" };
 
 // How long the browser keeps the downloaded file's object URL. Revoking it in
 // the same tick as the click can cancel the save in some browsers; holding it
@@ -24,24 +25,28 @@ export function getDashboard() {
 }
 
 /**
- * Downloads one form's records as CSV and hands the file to the browser to
- * save. Through apiFetch, not a link, so the request carries the access token
- * and is retried once after a refresh like every other call.
+ * Downloads one form's records as CSV or Excel and hands the file to the
+ * browser to save. Through apiFetch, not a link, so the request carries the
+ * access token and is retried once after a refresh like every other call.
  *
+ * @param {string} formType
+ * @param {{ includeDeleted?: boolean, format?: "csv" | "xlsx" }} options
  * @returns {Promise<{ filename: string, bytes: number }>}
  */
-export async function downloadRecordsCsv(formType, { includeDeleted = false } = {}) {
+export async function downloadRecords(formType, { includeDeleted = false, format = "csv" } = {}) {
+  const path = EXPORT_PATHS[format];
+  if (!path) throw new Error(`Unknown export format "${format}"`);
   const params = new URLSearchParams({ formType });
   if (includeDeleted) params.set("includeDeleted", "1");
 
-  const { blob, headers } = await apiFetch(`${EXPORT_PATH}?${params}`, {
+  const { blob, headers } = await apiFetch(`${path}?${params}`, {
     responseType: "blob",
     timeoutMs: DOWNLOAD_TIMEOUT_MS,
   });
 
   const filename = filenameFromDisposition(
     headers.get("Content-Disposition"),
-    `setu-${formType}.csv`
+    `setu-${formType}.${format}`
   );
   saveBlob(blob, filename);
   return { filename, bytes: blob.size };

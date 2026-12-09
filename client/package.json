@@ -12,8 +12,10 @@
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
+    "chart.js": "^4.6.3",
     "dexie": "^4.4.5",
     "react": "^19.2.8",
+    "react-chartjs-2": "^6.0.0",
     "react-dom": "^19.2.8"
   },
   "devDependencies": {

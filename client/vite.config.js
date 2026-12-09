@@ -8,6 +8,15 @@ const BACKGROUND_COLOR = "#ffffff";
 // Everything the built app shell needs to boot with no network at all.
 const PRECACHE_GLOB = "**/*.{js,css,html,svg,png,woff2}";
 
+// ...except the dashboard's charts and printable report. Chart.js and the
+// report are one lazily loaded chunk (src/dashboard/reporting/reporting.jsx,
+// emitted as assets/reporting-<hash>.js and .css), used only by supervisors
+// and admins, and only online: the dashboard refuses to draw offline anyway.
+// Precached, every field worker's phone would download and store it on every
+// release for nothing. It is runtime-cached instead (below), so a supervisor
+// fetches it once per release.
+const REPORTING_CHUNK_GLOB = "**/reporting-*.{js,css}";
+
 // Navigations under /api/ must never be answered with index.html.
 const API_ROUTE = /^\/api\//;
 
@@ -50,6 +59,9 @@ const pwa = VitePWA({
 
   workbox: {
     globPatterns: [PRECACHE_GLOB],
+    // Replaces workbox's default ignore list, so its one entry is kept.
+    // generateSW adds sw.js and its own runtime file to this list itself.
+    globIgnores: ["**/node_modules/**/*", REPORTING_CHUNK_GLOB],
     cleanupOutdatedCaches: true,
 
     // Deep links such as /records/123 load the cached shell offline, and the
@@ -74,6 +86,39 @@ const pwa = VitePWA({
         // intercepted, and the Cache API cannot store them anyway.
         urlPattern: ({ url }) => url.pathname.startsWith("/api/"),
         handler: "NetworkOnly",
+      },
+      {
+        // The reporting chunk kept out of the precache above. Code, not data,
+        // so none of the /api reasoning applies. CacheFirst is safe because the
+        // file name carries a hash of its content: a new build is a new URL,
+        // never a changed file behind an old one. Capped so old releases'
+        // chunks do not pile up (cleanupOutdatedCaches only cleans precache).
+        //
+        // Like the /api matcher, this function is written into sw.js as
+        // source text and cannot use this file's constants.
+        urlPattern: ({ url, sameOrigin }) =>
+          sameOrigin && /^\/assets\/reporting-[^/]+\.(?:js|css)$/.test(url.pathname),
+        handler: "CacheFirst",
+        options: {
+          cacheName: "setu-reporting",
+          expiration: { maxEntries: 6, purgeOnQuotaError: true },
+          plugins: [
+            {
+              // Keep only a real script or stylesheet. An SPA fallback answers
+              // a missing chunk (an old shell after a deploy) with index.html
+              // and 200, and so does a captive portal on public Wi-Fi. CacheFirst
+              // would keep that page under the chunk's name and break the charts
+              // on this device until the next deploy changes the name.
+              cacheWillUpdate: async ({ request, response }) => {
+                const type = response.headers.get("content-type") || "";
+                const wanted = new URL(request.url).pathname.endsWith(".css")
+                  ? "text/css"
+                  : "javascript";
+                return response.status === 200 && type.includes(wanted) ? response : null;
+              },
+            },
+          ],
+        },
       },
     ],
   },

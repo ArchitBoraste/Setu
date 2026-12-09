@@ -11,9 +11,9 @@ import {
   ageSeconds,
   assembleAreas,
   bucketVisits,
-  followUpGroups,
-  jsonPathForKey,
 } from "../dashboard/dashboardRules.js";
+import { readPublishedDefinitions, readVisitRows } from "../dashboard/dashboardQueries.js";
+import { createAnalyticsHandler } from "../dashboard/analytics.js";
 
 // The supervisor dashboard: one read of how the organisation's field work
 // stands.
@@ -139,42 +139,11 @@ router.get(
 
         // Every published version, read once: the follow-up fields come from
         // here, and so do the titles for form usage and the export's choices.
-        const [definitions] = await conn.query(
-          `SELECT id, form_type AS formType, version, title, fields,
-                  follow_up_field AS followUpField
-             FROM form_definitions
-            WHERE organization_id = ? AND status = 'published'
-            ORDER BY form_type ASC, version ASC`,
-          [organizationId]
-        );
+        const definitions = await readPublishedDefinitions(conn, organizationId);
 
-        // Visits due: one query per distinct follow-up KEY, not per record or
-        // per version. Each reads the key through a JSON path bound as a
-        // parameter — the SQL text never contains the key — and only on
-        // records whose OWN version names that key as its follow-up date (the
-        // join to that version's definition id). Grouped by the date's text,
-        // so the rows that come back number (areas × distinct dates), and the
-        // bucketing into Overdue/Today/Next 7 days happens in dashboardRules,
-        // where it is tested.
-        const visitRows = [];
-        for (const [key, definitionIds] of followUpGroups(definitions)) {
-          const [rows] = await conn.query(
-            `SELECT r.area_id AS areaId,
-                    JSON_UNQUOTE(JSON_EXTRACT(r.payload, ?)) AS dueDate,
-                    COUNT(*) AS count
-               FROM records r
-               JOIN form_definitions fd
-                 ON fd.organization_id = r.organization_id
-                AND fd.form_type = r.form_type
-                AND fd.version = r.form_version
-              WHERE r.organization_id = ?
-                AND r.deleted_at IS NULL
-                AND fd.id IN (?)
-              GROUP BY r.area_id, dueDate`,
-            [jsonPathForKey(key), organizationId, definitionIds]
-          );
-          visitRows.push(...rows);
-        }
+        // Visits due, every area; the charts run the same query for one area
+        // (see dashboard/dashboardQueries.js).
+        const visitRows = await readVisitRows(conn, { organizationId, definitions });
 
         // Field workers only, active or not: a deactivated worker's records
         // are still in the organisation, and the flag is what says why their
@@ -291,6 +260,22 @@ router.get(
       conn.release();
     }
   })
+);
+
+// The dashboard's charts: aggregates over a date range and one area or all,
+// never a record. Behind the same router.use as "/" above, so the same
+// supervisors and admins, re-checked in the database. The handler lives in
+// dashboard/analytics.js, built from its dependencies so that a test can run
+// it without MySQL.
+router.get(
+  "/analytics",
+  asyncHandler(
+    createAnalyticsHandler({
+      getConnection: () => pool.getConnection(),
+      timeZone: config.appTimeZone,
+      utcOffsetMinutes: config.analyticsUtcOffsetMinutes,
+    })
+  )
 );
 
 export default router;

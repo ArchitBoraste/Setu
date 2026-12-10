@@ -17,6 +17,129 @@ const PRECACHE_GLOB = "**/*.{js,css,html,svg,png,woff2}";
 // fetches it once per release.
 const REPORTING_CHUNK_GLOB = "**/reporting-*.{js,css}";
 
+// ...and every screen drawn only for supervisors or admins, for the same
+// reason: none is any use to a field worker, and all are online-only by
+// design. React.lazy in src/App.jsx makes each its own chunk, named after its
+// file.
+//
+// Only chunks named after a lazy SCREEN are listed. When several lazy screens
+// share a module the shell does not use, the bundler splits it into a chunk
+// named after that module (useFormCatalog-*.js, under 1 kB), which stays in the
+// precache. Listing such a name is unsafe: the day the shell imports that
+// module too, the chunk of that name is one the shell needs to start offline.
+const SUPERVISOR_SCREENS = [
+  "DashboardScreen",
+  "ReviewQueueScreen",
+  "DuplicateQueueScreen",
+  "ConflictReviewScreen",
+  "AdminScreen",
+];
+const SCREEN_CHUNKS_GLOB = `**/{${SUPERVISOR_SCREENS.join(",")}}-*.{js,css}`;
+
+// Which requests the runtime caches below answer. Workbox writes these
+// functions into sw.js as source text, so they cannot use this file's
+// constants and each lists its names again; checkLazyChunks() fails the build
+// if one stops matching its chunks.
+const REPORTING_CHUNK_URL = ({ url, sameOrigin }) =>
+  sameOrigin && /^\/assets\/reporting-[^/]+\.(?:js|css)$/.test(url.pathname);
+const SCREEN_CHUNK_URL = ({ url, sameOrigin }) =>
+  sameOrigin &&
+  /^\/assets\/(?:DashboardScreen|ReviewQueueScreen|DuplicateQueueScreen|ConflictReviewScreen|AdminScreen)-[^/]+\.(?:js|css)$/.test(
+    url.pathname
+  );
+
+// The runtime cache for chunks kept out of the precache, keeping only a real
+// script or stylesheet. An SPA fallback answers a missing chunk (an old shell
+// after a deploy) with index.html and 200, and so does a captive portal on
+// public Wi-Fi. CacheFirst would keep that page under the chunk's name and
+// break the screen on this device until the next deploy changes the name.
+//
+// Like the URL patterns, this function is written into sw.js as source text;
+// the object itself is shared by both rules below.
+const SCRIPT_OR_STYLESHEET_ONLY = {
+  cacheWillUpdate: async ({ request, response }) => {
+    const type = response.headers.get("content-type") || "";
+    const wanted = new URL(request.url).pathname.endsWith(".css") ? "text/css" : "javascript";
+    return response.status === 200 && type.includes(wanted) ? response : null;
+  },
+};
+
+// Code, not data, so none of the /api reasoning applies. CacheFirst is safe
+// because the file name carries a hash of its content: a new build is a new
+// URL, never a changed file behind an old one. Capped so old releases' chunks
+// do not pile up (cleanupOutdatedCaches only cleans precache), at about three
+// releases' worth: a cap below one release's files would evict a screen this
+// release still uses, and it would then fail to open offline.
+function lazyChunkCache(cacheName, urlPattern, filesPerRelease) {
+  return {
+    urlPattern,
+    handler: "CacheFirst",
+    options: {
+      cacheName,
+      expiration: { maxEntries: filesPerRelease * 3, purgeOnQuotaError: true },
+      plugins: [SCRIPT_OR_STYLESHEET_ONLY],
+    },
+  };
+}
+
+const LAZY_CHUNK_FAMILIES = [
+  { names: ["reporting"], urlPattern: REPORTING_CHUNK_URL },
+  { names: SUPERVISOR_SCREENS, urlPattern: SCREEN_CHUNK_URL },
+];
+
+// Fails the build when the names above and the bundle disagree. Each mistake
+// would otherwise show only offline, in the field:
+//   - a chunk the app shell imports, by any path, carries a lazy name: the
+//     precache leaves out a file the app needs to start offline;
+//   - a lazy chunk its runtime pattern does not match: it is never cached, and
+//     the screen fails to open offline;
+//   - a listed name with no chunk (a file renamed, or imported statically):
+//     its code is quietly back in the precache.
+function checkLazyChunks() {
+  const familyOf = (fileName) =>
+    LAZY_CHUNK_FAMILIES.find((family) =>
+      family.names.some((name) => fileName.startsWith(`assets/${name}-`))
+    );
+
+  return {
+    name: "setu-check-lazy-chunks",
+    apply: "build",
+    generateBundle(_, bundle) {
+      const files = Object.values(bundle);
+      const chunks = new Map(
+        files.filter((file) => file.type === "chunk").map((chunk) => [chunk.fileName, chunk])
+      );
+
+      // Every chunk reachable from an entry through static imports.
+      const shell = new Set();
+      const visit = (fileName) => {
+        if (shell.has(fileName)) return;
+        shell.add(fileName);
+        for (const next of chunks.get(fileName)?.imports ?? []) visit(next);
+      };
+      for (const chunk of chunks.values()) if (chunk.isEntry) visit(chunk.fileName);
+
+      for (const fileName of shell) {
+        if (familyOf(fileName)) {
+          this.error(`${fileName} is imported by the app shell but left out of the precache.`);
+        }
+      }
+      for (const { fileName } of files) {
+        const family = familyOf(fileName);
+        const url = new URL(`/${fileName}`, "https://setu.invalid");
+        if (family && !family.urlPattern({ url, sameOrigin: true })) {
+          this.error(`${fileName} is left out of the precache but no runtime cache matches it.`);
+        }
+      }
+      for (const name of LAZY_CHUNK_FAMILIES.flatMap((family) => family.names)) {
+        if (!files.some(({ fileName }) => fileName.startsWith(`assets/${name}-`))) {
+          this.error(`No chunk named ${name}-*: renamed, or imported statically somewhere?`);
+        }
+      }
+    },
+  };
+}
+
 // Navigations under /api/ must never be answered with index.html.
 const API_ROUTE = /^\/api\//;
 
@@ -61,7 +184,7 @@ const pwa = VitePWA({
     globPatterns: [PRECACHE_GLOB],
     // Replaces workbox's default ignore list, so its one entry is kept.
     // generateSW adds sw.js and its own runtime file to this list itself.
-    globIgnores: ["**/node_modules/**/*", REPORTING_CHUNK_GLOB],
+    globIgnores: ["**/node_modules/**/*", REPORTING_CHUNK_GLOB, SCREEN_CHUNKS_GLOB],
     cleanupOutdatedCaches: true,
 
     // Deep links such as /records/123 load the cached shell offline, and the
@@ -87,39 +210,11 @@ const pwa = VitePWA({
         urlPattern: ({ url }) => url.pathname.startsWith("/api/"),
         handler: "NetworkOnly",
       },
-      {
-        // The reporting chunk kept out of the precache above. Code, not data,
-        // so none of the /api reasoning applies. CacheFirst is safe because the
-        // file name carries a hash of its content: a new build is a new URL,
-        // never a changed file behind an old one. Capped so old releases'
-        // chunks do not pile up (cleanupOutdatedCaches only cleans precache).
-        //
-        // Like the /api matcher, this function is written into sw.js as
-        // source text and cannot use this file's constants.
-        urlPattern: ({ url, sameOrigin }) =>
-          sameOrigin && /^\/assets\/reporting-[^/]+\.(?:js|css)$/.test(url.pathname),
-        handler: "CacheFirst",
-        options: {
-          cacheName: "setu-reporting",
-          expiration: { maxEntries: 6, purgeOnQuotaError: true },
-          plugins: [
-            {
-              // Keep only a real script or stylesheet. An SPA fallback answers
-              // a missing chunk (an old shell after a deploy) with index.html
-              // and 200, and so does a captive portal on public Wi-Fi. CacheFirst
-              // would keep that page under the chunk's name and break the charts
-              // on this device until the next deploy changes the name.
-              cacheWillUpdate: async ({ request, response }) => {
-                const type = response.headers.get("content-type") || "";
-                const wanted = new URL(request.url).pathname.endsWith(".css")
-                  ? "text/css"
-                  : "javascript";
-                return response.status === 200 && type.includes(wanted) ? response : null;
-              },
-            },
-          ],
-        },
-      },
+      // The chunks kept out of the precache above, one cache per family, so
+      // the charts keep the cache name supervisors' phones already hold. The
+      // charts are one script and one stylesheet; each screen is one script.
+      lazyChunkCache("setu-reporting", REPORTING_CHUNK_URL, 2),
+      lazyChunkCache("setu-screens", SCREEN_CHUNK_URL, SUPERVISOR_SCREENS.length),
     ],
   },
 
@@ -148,7 +243,7 @@ const API_PROXY = {
 };
 
 export default defineConfig({
-  plugins: [react(), pwa],
+  plugins: [react(), pwa, checkLazyChunks()],
   server: {
     port: 5173,
     // Fail instead of drifting to 5174 when something else holds 5173: a

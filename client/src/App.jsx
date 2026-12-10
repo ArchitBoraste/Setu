@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, useEffect, useState } from "react";
 import {
   getCachedUser,
   login,
@@ -6,16 +6,25 @@ import {
   removeAccountFromDevice,
 } from "./auth/authService.js";
 import UpdatePrompt from "./components/UpdatePrompt.jsx";
+import LazyScreen from "./components/LazyScreen.jsx";
 import CaptureScreen from "./records/CaptureScreen.jsx";
 import RemoveAccountPanel from "./records/RemoveAccountPanel.jsx";
-import ConflictReviewScreen from "./conflicts/ConflictReviewScreen.jsx";
-import AdminScreen from "./admin/AdminScreen.jsx";
-import DashboardScreen from "./dashboard/DashboardScreen.jsx";
-import ReviewQueueScreen from "./reviews/ReviewQueueScreen.jsx";
-import DuplicateQueueScreen from "./duplicates/DuplicateQueueScreen.jsx";
 import { DATABASE_OUTDATED_EVENT } from "./db/index.js";
 import { refreshForms } from "./sync/formSync.js";
 import { registerInstall } from "./sync/deviceRegistration.js";
+
+// Every screen drawn only for supervisors or admins is loaded when first drawn,
+// so none of them is in the app shell every field worker downloads. Each
+// import() is one chunk named after its file (DashboardScreen-*.js and so on),
+// which the service worker leaves out of the precache and caches on first use
+// instead, as it does the dashboard's charts (vite.config.js). Nothing else may
+// import these screens or the modules only they use statically, or they land
+// back in every worker's shell (client/test/lazyChunks.test.js checks).
+const DashboardScreen = lazy(() => import("./dashboard/DashboardScreen.jsx"));
+const ReviewQueueScreen = lazy(() => import("./reviews/ReviewQueueScreen.jsx"));
+const DuplicateQueueScreen = lazy(() => import("./duplicates/DuplicateQueueScreen.jsx"));
+const ConflictReviewScreen = lazy(() => import("./conflicts/ConflictReviewScreen.jsx"));
+const AdminScreen = lazy(() => import("./admin/AdminScreen.jsx"));
 
 // Temporary screen that proves the auth flow works. The real UI replaces it.
 
@@ -142,16 +151,34 @@ function SignedIn({ user, mode, online, onSignOut, onRemove, busy }) {
 
       <CaptureScreen />
 
-      {CAN_SEE_DASHBOARD.has(user.role) && <DashboardScreen online={online} />}
+      {CAN_SEE_DASHBOARD.has(user.role) && (
+        <LazyScreen title="Dashboard">
+          <DashboardScreen online={online} />
+        </LazyScreen>
+      )}
 
-      {CAN_REVIEW_RECORDS.has(user.role) && <ReviewQueueScreen online={online} />}
+      {CAN_REVIEW_RECORDS.has(user.role) && (
+        <LazyScreen title="Reviews">
+          <ReviewQueueScreen online={online} />
+        </LazyScreen>
+      )}
 
-      {CAN_DECIDE_DUPLICATES.has(user.role) && <DuplicateQueueScreen online={online} />}
+      {CAN_DECIDE_DUPLICATES.has(user.role) && (
+        <LazyScreen title="Possible duplicates">
+          <DuplicateQueueScreen online={online} />
+        </LazyScreen>
+      )}
 
-      {CAN_REVIEW_CONFLICTS.has(user.role) && <ConflictReviewScreen />}
+      {CAN_REVIEW_CONFLICTS.has(user.role) && (
+        <LazyScreen title="Conflicts">
+          <ConflictReviewScreen />
+        </LazyScreen>
+      )}
 
       {CAN_ADMINISTER.has(user.role) && (
-        <AdminScreen currentUserId={user.userId} online={online} />
+        <LazyScreen title="Admin">
+          <AdminScreen currentUserId={user.userId} online={online} />
+        </LazyScreen>
       )}
 
       <RemoveAccountPanel onRemove={onRemove} busy={busy} />

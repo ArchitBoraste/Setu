@@ -150,6 +150,11 @@ export class PrefixSpaceExhaustedError extends Error {
  * what detects it, so two installs drawing the same prefix at the same moment
  * cannot both keep it.
  *
+ * LIMITS. beforeCreate is asked once, after the lookup has found no prefix and
+ * before the first insert, and refuses by throwing. An install that already
+ * has a prefix never reaches it, so asking again never counts against a limit
+ * (registrationLimits.js).
+ *
  * The database work is injected, so this is tested without MySQL:
  *
  * @param {object} deps
@@ -157,6 +162,7 @@ export class PrefixSpaceExhaustedError extends Error {
  * @param {(prefix: string) => Promise<string>} deps.insertPrefix
  *        stores (install, prefix); returns an INSERT_OUTCOME
  * @param {() => string} deps.drawPrefix  a fresh allocatable prefix
+ * @param {() => Promise<void>} [deps.beforeCreate]  throws to refuse a new install
  * @param {number} [deps.maxAttempts]
  * @returns {Promise<{ prefix: string, created: boolean }>}
  */
@@ -164,10 +170,13 @@ export async function allocatePrefix({
   findPrefix,
   insertPrefix,
   drawPrefix,
+  beforeCreate = async () => {},
   maxAttempts = MAX_PREFIX_ATTEMPTS,
 }) {
   const existing = await findPrefix();
   if (existing) return { prefix: existing, created: false };
+
+  await beforeCreate();
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const prefix = drawPrefix();

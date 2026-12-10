@@ -259,3 +259,59 @@ describe("allocatePrefix: collision retry", () => {
     );
   });
 });
+
+describe("allocatePrefix: beforeCreate (the registration limits)", () => {
+  test("a known install never reaches it", async () => {
+    const table = fakeDevices([["dev-a", "K7QM"]]);
+    let asked = 0;
+    const result = await allocatePrefix({
+      ...table.deps("dev-a"),
+      drawPrefix: drawsOf(["R2D2"]),
+      beforeCreate: async () => {
+        asked += 1;
+        throw new Error("a known install must not be limited");
+      },
+    });
+    assert.deepEqual(result, { prefix: "K7QM", created: false });
+    assert.equal(asked, 0);
+  });
+
+  test("a new install asks once, before the first insert, however many draws it takes", async () => {
+    const table = fakeDevices([["dev-b", "K7QM"]]);
+    const order = [];
+    const deps = table.deps("dev-a");
+    const result = await allocatePrefix({
+      ...deps,
+      insertPrefix: async (prefix) => {
+        order.push(`insert ${prefix}`);
+        return deps.insertPrefix(prefix);
+      },
+      drawPrefix: drawsOf(["K7QM", "R2D2"]),
+      beforeCreate: async () => {
+        order.push("beforeCreate");
+      },
+    });
+    assert.deepEqual(result, { prefix: "R2D2", created: true });
+    assert.deepEqual(order, ["beforeCreate", "insert K7QM", "insert R2D2"]);
+  });
+
+  test("a refusal propagates and nothing is drawn or inserted", async () => {
+    const table = fakeDevices();
+    let drew = false;
+    await assert.rejects(
+      allocatePrefix({
+        ...table.deps("dev-a"),
+        drawPrefix: () => {
+          drew = true;
+          return "K7QM";
+        },
+        beforeCreate: async () => {
+          throw new Error("cap reached");
+        },
+      }),
+      /cap reached/
+    );
+    assert.equal(drew, false);
+    assert.deepEqual(table.inserts, []);
+  });
+});

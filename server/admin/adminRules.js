@@ -9,6 +9,7 @@
 // it as it is, so it says what to do rather than which check failed.
 
 import { normaliseLoginPhone } from "../utils/loginLimiter.js";
+import { validateBbox } from "../maps/mapRules.js";
 
 export const ROLES = Object.freeze(["field_worker", "supervisor", "admin"]);
 
@@ -86,6 +87,30 @@ export function validateFullName(value) {
 
 export function validateAreaName(value) {
   return cleanName(value, { label: "Area name", field: "name", maxLength: AREA_NAME_MAX_LENGTH });
+}
+
+/**
+ * PATCH /areas/:id: a new name, a new map bounding box (or null to clear it),
+ * or both. Returns { value: { name?, bbox? } } or { error }.
+ */
+export function validateAreaPatch(body) {
+  if (!isPlainObject(body)) return fail("Nothing to change.");
+  const extra = Object.keys(body).filter((key) => key !== "name" && key !== "bbox");
+  if (extra.length) return fail(`These cannot be changed here: ${extra.join(", ")}.`);
+  if (!("name" in body) && !("bbox" in body)) return fail("Nothing to change.");
+
+  const value = {};
+  if ("name" in body) {
+    const name = validateAreaName(body.name);
+    if (name.error) return name;
+    value.name = name.value;
+  }
+  if ("bbox" in body) {
+    const bbox = validateBbox(body.bbox);
+    if (bbox.error) return bbox;
+    value.bbox = bbox.value;
+  }
+  return { value };
 }
 
 /**

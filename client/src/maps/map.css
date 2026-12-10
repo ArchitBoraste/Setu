@@ -1,0 +1,44 @@
+/* The Map screen's markers and legend. Imported only by the lazy MapScreen
+   chunk, beside Leaflet's own stylesheet. */
+
+.setu-map-marker {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  color: #ffffff;
+  font: 700 14px/1 system-ui, 'Segoe UI', Roboto, sans-serif;
+  cursor: pointer;
+}
+
+.setu-map-marker:focus-visible {
+  outline: 3px solid #111111;
+  outline-offset: 2px;
+}
+
+.setu-map-marker-legend {
+  width: 22px;
+  height: 22px;
+  font-size: 12px;
+  cursor: default;
+}
+
+.setu-map-accuracy-legend {
+  display: inline-block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid #4b5563;
+  background: rgba(75, 85, 99, 0.08);
+}
+
+/* Leaflet's attribution stays readable over any basemap. */
+.leaflet-container .leaflet-control-attribution {
+  font-size: 11px;
+  background: rgba(255, 255, 255, 0.85);
+}

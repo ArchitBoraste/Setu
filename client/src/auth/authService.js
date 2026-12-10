@@ -12,6 +12,7 @@ import {
 } from "../crypto/keyring.js";
 import { currentSession, lockSession, startSession } from "../crypto/keySession.js";
 import { openTokens, sealPlaintextRows, sealTokens, warmCache } from "../db/sealed.js";
+import { removeMapPacks } from "../maps/packCache.js";
 
 // Signing in now also unlocks: every path that accepts a password ends with
 // this user's data key (DEK) in memory (crypto/keySession.js), and every path
@@ -441,6 +442,9 @@ export async function removeAccountFromDevice() {
   await db.transaction("rw", db.tables, () =>
     Promise.all(db.tables.map((table) => table.clear()))
   );
+  // Offline map packs and the area list. Not household data, but they say
+  // which villages this phone served, and the next account may work elsewhere.
+  await removeMapPacks().catch(() => {});
   lockSession("removed");
 
   if (refreshToken) void revokeRefreshTokenQuietly(refreshToken);

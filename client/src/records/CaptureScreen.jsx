@@ -1,4 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, useCallback, useEffect, useRef, useState } from "react";
+import LazyScreen from "../components/LazyScreen.jsx";
+import { lookupCode } from "../scan/scanRules.js";
+import { areaNameFor, readAreaDirectory } from "../maps/packCache.js";
 import {
   SYNC_STATE,
   countPendingRecords,
@@ -59,6 +62,17 @@ import {
   withLockedAnswers,
   withoutLockedFields,
 } from "../masking/lockedAnswers.js";
+
+// Loaded when first used, so none of them is in the app shell: the scanner
+// (and, on phones without a native detector, its decoder), the printable card
+// with its QR encoder, and the map with Leaflet. The scanner and the card are
+// fetched in the background after an online sign-in (scan/warmFieldChunks.js),
+// so they open offline the first time they are needed; the map must be opened
+// once online and says so. vite.config.js keeps all three out of the precache
+// and caches them at runtime; client/test/lazyChunks.test.js holds the line.
+const ScanScreen = lazy(() => import("../scan/ScanScreen.jsx"));
+const HouseholdCard = lazy(() => import("./HouseholdCard.jsx"));
+const MapScreen = lazy(() => import("../maps/MapScreen.jsx"));
 
 // Temporary capture screen, drawn from the published form definitions this
 // device holds (see forms/formRules.js for which one is used when):
@@ -161,6 +175,16 @@ const styles = {
   // back over the phone, so monospace and first on the line.
   code: { fontFamily: "ui-monospace, monospace", fontWeight: 700, letterSpacing: "0.03em" },
   search: { display: "block", width: "100%", maxWidth: 360, padding: "0.4rem", margin: "0.5rem 0" },
+  searchBar: { display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "center" },
+  focusBar: {
+    padding: "0.4rem 0.75rem",
+    borderRadius: 4,
+    fontSize: 14,
+    border: "1px solid #0f766e",
+    background: "#f0fdfa",
+    color: "#111",
+    margin: "0.5rem 0",
+  },
   badge: (state) => ({
     display: "inline-block",
     padding: "0.1rem 0.5rem",
@@ -675,6 +699,7 @@ function RecordRow({
   busy,
   expanded,
   onToggle,
+  onPrintCard,
 }) {
   // Sensitive answers are hidden on screen until tapped. Local and logged
   // nowhere: this phone holds them anyway (see masking/deviceMasking.js). Edit
@@ -811,6 +836,15 @@ function RecordRow({
       <button onClick={() => onDelete(stored)} disabled={busy || locked}>
         Delete
       </button>
+      {/* Only the code goes on the card, so a record without one yet (saved
+          before this install had a prefix) has nothing to print until its
+          next sync numbers it. */}
+      {record.shortCode && !record.deletedAt && (
+        <>
+          {" "}
+          <button onClick={() => onPrintCard(stored)}>Print household card</button>
+        </>
+      )}
       {isConflict && (
         <span style={styles.muted}>
           {" "}
@@ -889,7 +923,7 @@ function visitsHeading(user) {
   return "Your visits due";
 }
 
-const TAB = { RECORDS: "records", VISITS: "visits" };
+const TAB = { RECORDS: "records", VISITS: "visits", MAP: "map" };
 
 /**
  * Records with a follow-up date, grouped by when the visit is due. Built from
@@ -1172,6 +1206,16 @@ export default function CaptureScreen() {
   const [syncing, setSyncing] = useState(false);
   const [syncSummary, setSyncSummary] = useState(null);
   const [expandedId, setExpandedId] = useState(null);
+  // A record opened from a scan or a map marker: the list shows it alone until
+  // "Show all records". By id, so a record not numbered yet opens too.
+  const [focusId, setFocusId] = useState(null);
+  const [scanning, setScanning] = useState(false);
+  const [scanNotice, setScanNotice] = useState(null);
+  // The household card being printed: { shortCode, areaName }.
+  const [card, setCard] = useState(null);
+  const [listScrollRequest, setListScrollRequest] = useState(0);
+  const listTop = useRef(null);
+  const searchBox = useRef(null);
 
   const apply = useCallback((loaded) => {
     setRecords(loaded.rows);
@@ -1239,6 +1283,10 @@ export default function CaptureScreen() {
   useEffect(() => {
     if (scrollRequest > 0) formTop.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [scrollRequest]);
+
+  useEffect(() => {
+    if (listScrollRequest > 0) listTop.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [listScrollRequest]);
 
   // Every mutation follows the same shape: write to Dexie, then re-read. The
   // write itself never touches the network, so this stays instant offline.
@@ -1438,6 +1486,48 @@ export default function CaptureScreen() {
     setScrollRequest((count) => count + 1);
   };
 
+  // A record found by a scan or a map marker: on the Records tab, alone in the
+  // list, with its status, review and buttons, scrolled into view. Not opened
+  // for editing: a scan at the door is as often "which household is this?" as
+  // "change it", and a locked record could not be edited anyway.
+  const showRecord = useCallback((recordId) => {
+    setFocusId(recordId);
+    setTab(TAB.RECORDS);
+    setListFilter(LIST_FILTER.ALL);
+    setSearch("");
+    setListScrollRequest((count) => count + 1);
+  }, []);
+
+  // Looked up in the records this list already holds, which are exactly the
+  // ones this user may see on this phone (scan/scanRules.js).
+  const handleScanned = (code) => {
+    setScanning(false);
+    const outcome = lookupCode(code, records);
+    if (outcome.record) {
+      showRecord(outcome.record.id);
+      setScanNotice({ tone: "ok", text: `Opened ${code}.` });
+    } else {
+      setScanNotice({ tone: "warn", text: `${code}: ${outcome.message}.` });
+    }
+  };
+
+  // The search box already forgives typing (lower case, a missing dash, O for
+  // 0), so typing a code by hand is just searching.
+  const handleTypeInstead = () => {
+    setScanning(false);
+    setFocusId(null);
+    setTab(TAB.RECORDS);
+    window.requestAnimationFrame(() => searchBox.current?.focus());
+  };
+
+  // The area's name comes from the sign-in for the user's own area, and from
+  // the area list stored by the last online sign-in for any other (a
+  // supervisor's). Without either, the card leaves a line to write it on.
+  const handlePrintCard = async (record) => {
+    const directory = user ? await readAreaDirectory(user.organizationId).catch(() => []) : [];
+    setCard({ shortCode: record.shortCode, areaName: areaNameFor(record.areaId, { user, directory }) });
+  };
+
   const handleDelete = (record) =>
     run(async () => {
       await softDeleteRecord(record.id);
@@ -1497,9 +1587,12 @@ export default function CaptureScreen() {
 
   // The same: a fix saved offline takes its record off this list at once.
   const toFix = records.filter((record) => needsFixing(record, reviews.get(record.id) ?? null));
-  const shown = (listFilter === LIST_FILTER.NEEDS_FIXING ? toFix : records).filter((record) =>
-    recordMatchesSearch(record, search, definitionOf(record, catalog))
-  );
+  const focused = focusId ? (records.find((record) => record.id === focusId) ?? null) : null;
+  const shown = focused
+    ? [focused]
+    : (listFilter === LIST_FILTER.NEEDS_FIXING ? toFix : records).filter((record) =>
+        recordMatchesSearch(record, search, definitionOf(record, catalog))
+      );
 
   return (
     <div style={styles.section}>
@@ -1512,7 +1605,38 @@ export default function CaptureScreen() {
         <span style={styles.muted}>
           <strong>{pending}</strong> waiting to sync · {lastSyncedLabel(lastSyncAt)}
         </span>
+        <button
+          type="button"
+          onClick={() => {
+            setScanNotice(null);
+            setScanning(true);
+          }}
+        >
+          Scan household card
+        </button>
       </div>
+
+      {scanNotice && (
+        <p role="status" style={styles.notice(scanNotice.tone === "ok" ? "info" : "warn")}>
+          {scanNotice.text}
+        </p>
+      )}
+
+      {scanning && (
+        <LazyScreen title="Scan">
+          <ScanScreen
+            onCode={handleScanned}
+            onClose={() => setScanning(false)}
+            onTypeInstead={handleTypeInstead}
+          />
+        </LazyScreen>
+      )}
+
+      {card && (
+        <LazyScreen title="Household card">
+          <HouseholdCard shortCode={card.shortCode} areaName={card.areaName} onClose={() => setCard(null)} />
+        </LazyScreen>
+      )}
 
       <SyncNotice summary={syncSummary} />
       <SentBackNotice summary={syncSummary} onShow={showNeedsFixing} />
@@ -1546,9 +1670,32 @@ export default function CaptureScreen() {
             <span style={styles.countBadge(due.counts[VISIT_GROUP.OVERDUE] > 0)}>{due.dueNow}</span>
           )}
         </button>
+        <button
+          type="button"
+          style={styles.tab(tab === TAB.MAP)}
+          aria-pressed={tab === TAB.MAP}
+          onClick={() => setTab(TAB.MAP)}
+        >
+          Map
+        </button>
       </div>
 
-      {tab === TAB.VISITS ? (
+      {tab === TAB.MAP ? (
+        user ? (
+          <LazyScreen title="Map">
+            <MapScreen
+              records={records}
+              catalog={catalog}
+              user={user}
+              sensitive={sensitive}
+              today={today}
+              onOpen={showRecord}
+            />
+          </LazyScreen>
+        ) : (
+          <p style={styles.muted}>Loading…</p>
+        )
+      ) : tab === TAB.VISITS ? (
         <VisitsDueList
           due={due}
           user={user}
@@ -1596,7 +1743,7 @@ export default function CaptureScreen() {
             <p style={styles.muted}>Loading the form…</p>
           )}
 
-          <h3>{listHeading(user, records.length)}</h3>
+          <h3 ref={listTop}>{listHeading(user, records.length)}</h3>
 
           {/* Offline like the rest of the list: built from the reviews the last
               sync brought and the records on this phone. */}
@@ -1621,11 +1768,24 @@ export default function CaptureScreen() {
             </button>
           </div>
 
+          {focused && (
+            <p style={styles.focusBar}>
+              Showing one record{focused.shortCode ? ` (${focused.shortCode})` : ""}.{" "}
+              <button type="button" onClick={() => setFocusId(null)}>
+                Show all records
+              </button>
+            </p>
+          )}
+
           <input
+            ref={searchBox}
             type="search"
             style={styles.search}
             value={search}
-            onChange={(event) => setSearch(event.target.value)}
+            onChange={(event) => {
+              setFocusId(null);
+              setSearch(event.target.value);
+            }}
             placeholder="Search by code (K7QM-00042) or name"
             aria-label="Search records by short code or name"
           />
@@ -1654,6 +1814,7 @@ export default function CaptureScreen() {
                   busy={busy}
                   expanded={expandedId === record.id}
                   onToggle={toggleExpanded}
+                  onPrintCard={handlePrintCard}
                 />
               ))}
             </ul>

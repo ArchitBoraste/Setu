@@ -16,6 +16,12 @@ import { PLAIN_FIELDS, SEALED_FIELDS } from "../src/db/sealed.js";
 import { isBinaryEnvelope, isEnvelope } from "../src/crypto/cipher.js";
 import { cachePhoto, localPhotoBytes, savePhoto } from "../src/photos/photoStore.js";
 import { PHOTO_MARKER, binariesIn, containsBytes, fakeCompressed, fakeImageBytes } from "./helpers/fakePhotos.js";
+import { getCachedUser } from "../src/auth/authService.js";
+import { buildMarkers } from "../src/maps/markerRules.js";
+import { deviceSensitiveFields } from "../src/masking/deviceMasking.js";
+import { downloadPack } from "../src/maps/packStore.js";
+import { saveAreaDirectory } from "../src/maps/packCache.js";
+import { fakeScope } from "./helpers/fakeCaches.js";
 
 // NO PLAINTEXT AT REST. Every flow that writes household data — capture, edit,
 // delete, a push answered with a conflict, a pulled record, a pulled conflict
@@ -306,5 +312,80 @@ describe("supervisor masked echo", () => {
     const [opened] = await listRecords();
     assert.deepEqual(opened.payload, { head_name: "S•••", phone: "••••••3210" });
     assert.equal(JSON.stringify(await dumpDatabase()).includes("Sunita Patil"), false);
+  });
+});
+
+describe("the map writes no coordinates anywhere", () => {
+  // A household's location is an answer like any other: sealed in IndexedDB,
+  // opened into memory, drawn by Leaflet, and written nowhere else. The map's
+  // own storage (Cache Storage: the pack, its metadata, the area list) holds
+  // public map data and area names only.
+  test("after markers are built and a pack and the area list are stored", async () => {
+    await resetPhone();
+    server = createFakeServer();
+    const worker = makeUser({ fullName: "Asha Kamble" });
+    server.users.set(worker.phone, worker);
+    await login(worker.phone, worker.password);
+    await prepareUnlockedData();
+
+    const location = { lat: 18.4642137, lng: 73.8213459, accuracyM: 8, capturedAt: "2026-12-01T10:00:00.000Z" };
+    await createRecord({
+      formType: "household_survey",
+      formVersion: 2,
+      payload: { head_name: "Sunita Patil", householdLocation: location, nextVisit: "2026-12-12" },
+    });
+
+    const catalog = [
+      {
+        formType: "household_survey",
+        version: 2,
+        fields: [
+          { key: "head_name", label: "Head", type: "text" },
+          { key: "householdLocation", label: "Location", type: "location" },
+          { key: "nextVisit", label: "Next visit", type: "date" },
+        ],
+        followUpField: "nextVisit",
+      },
+    ];
+    const user = await getCachedUser();
+    const { markers } = buildMarkers({
+      records: await listRecords(),
+      catalog,
+      user,
+      today: "2026-12-11",
+      sensitive: deviceSensitiveFields(catalog),
+    });
+    assert.equal(markers.length, 1, "the marker is built from the opened record");
+    assert.equal(markers[0].lat, location.lat);
+
+    const scope = fakeScope();
+    const bbox = { west: 73.8, south: 18.44, east: 73.88, north: 18.49 };
+    await saveAreaDirectory(
+      { organizationId: user.organizationId, areas: [{ areaId: user.areaId, areaName: "वडगाव", bbox, pack: null }] },
+      scope
+    );
+    const pack = new Uint8Array(4096);
+    pack.set(new TextEncoder().encode("PMTiles"), 0);
+    pack[7] = 3;
+    await downloadPack({
+      area: { areaId: user.areaId, areaName: "वडगाव", bbox, pack: { bytes: pack.length, version: "v1", bounds: bbox } },
+      scope,
+      fetchPack: async () => new Response(pack, { headers: { "Content-Length": String(pack.length), ETag: '"v1"' } }),
+    });
+
+    const coordinates = ["18.4642", "73.8213", "4642137", "8213459"];
+    const stored = JSON.stringify(await dumpDatabase());
+    for (const text of [...coordinates, "Sunita Patil"]) {
+      assert.equal(stored.includes(text), false, `"${text}" found in IndexedDB`);
+    }
+    const cached = scope.caches.everything();
+    assert.ok(cached.length >= 3, "pack, metadata and area list stored");
+    for (const { href, bytes } of cached) {
+      const text = `${href}\n${new TextDecoder().decode(bytes)}`;
+      for (const coordinate of coordinates) {
+        assert.equal(text.includes(coordinate), false, `"${coordinate}" found in ${href}`);
+      }
+      assert.equal(text.includes("Sunita Patil"), false, href);
+    }
   });
 });

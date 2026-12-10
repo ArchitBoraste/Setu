@@ -7,12 +7,14 @@ import { asyncHandler } from "../utils/asyncHandler.js";
 import { BCRYPT_ROUNDS } from "../utils/passwords.js";
 import { SERVER_TIME_FORMAT } from "../sync/serverTime.js";
 import adminFormsRoutes from "./adminForms.js";
+import { bboxFromRow } from "../maps/mapRules.js";
 import accessLogRoutes from "./accessLog.js";
 import {
   ADMIN_ERROR,
   isUuid,
   planUserUpdate,
   validateAreaName,
+  validateAreaPatch,
   validateNewUser,
   validatePassword,
   validateUserPatch,
@@ -366,6 +368,10 @@ router.post(
 const AREA_COLUMNS = `
   a.id,
   a.name,
+  a.bbox_west  AS bboxWest,
+  a.bbox_south AS bboxSouth,
+  a.bbox_east  AS bboxEast,
+  a.bbox_north AS bboxNorth,
   (SELECT COUNT(*) FROM users u
     WHERE u.organization_id = a.organization_id AND u.area_id = a.id
       AND u.is_active = 1 AND u.deleted_at IS NULL) AS userCount,
@@ -386,6 +392,7 @@ function toAreaView(row) {
   return {
     id: row.id,
     name: row.name,
+    bbox: bboxFromRow(row),
     userCount: Number(row.userCount),
     recordCount: Number(row.recordCount),
   };
@@ -434,25 +441,42 @@ router.post(
   })
 );
 
-// Rename only. There is no delete: users and records point at areas through
-// RESTRICT foreign keys, and an area that ever held a household is part of
-// where that household's history says it was.
+// Rename, or set the box the area's offline map pack is cut to, or both.
+// There is no delete: users and records point at areas through RESTRICT
+// foreign keys, and an area that ever held a household is part of where that
+// household's history says it was.
 //
 // A rename reaches devices on their next sync: they hold the area's id, and
-// the name a worker sees comes from the scope every pull reports.
+// the name a worker sees comes from the scope every pull reports. A new box
+// changes nothing on a phone by itself: phones hold the pack, and the box only
+// says what the next pack an admin builds should cover
+// (scripts/build-map-pack.ps1).
 router.patch(
   "/areas/:id",
   asyncHandler(async (req, res) => {
     const { id } = req.params;
     if (!isUuid(id)) return res.status(404).json({ error: "Area not found." });
 
-    const name = validateAreaName(req.body?.name);
-    if (name.error) return sendRuleError(res, name.error);
+    const patch = validateAreaPatch(req.body);
+    if (patch.error) return sendRuleError(res, patch.error);
+
+    const sets = [];
+    const params = [];
+    if ("name" in patch.value) {
+      sets.push("name = ?");
+      params.push(patch.value.name);
+    }
+    if ("bbox" in patch.value) {
+      const box = patch.value.bbox;
+      sets.push("bbox_west = ?", "bbox_south = ?", "bbox_east = ?", "bbox_north = ?");
+      params.push(box?.west ?? null, box?.south ?? null, box?.east ?? null, box?.north ?? null);
+    }
 
     try {
+      // Column names come from the fixed list above, never from the request.
       const [result] = await pool.query(
-        `UPDATE areas SET name = ? WHERE id = ? AND organization_id = ?`,
-        [name.value, id, req.user.organizationId]
+        `UPDATE areas SET ${sets.join(", ")} WHERE id = ? AND organization_id = ?`,
+        [...params, id, req.user.organizationId]
       );
       // affectedRows counts matched rows here, so renaming to the current name
       // is a 200 that changes nothing, not a 404.
@@ -460,7 +484,7 @@ router.patch(
         return res.status(404).json({ error: "Area not found." });
       }
     } catch (error) {
-      if (error.code === "ER_DUP_ENTRY") return duplicateAreaName(res, name.value);
+      if (error.code === "ER_DUP_ENTRY") return duplicateAreaName(res, patch.value.name);
       throw error;
     }
 

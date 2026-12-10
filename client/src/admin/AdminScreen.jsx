@@ -8,9 +8,11 @@ import {
   listAreas,
   listUsers,
   renameArea,
+  setAreaBbox,
   resetPassword,
   updateUser,
 } from "./adminService.js";
+import { BBOX_FIELDS, bboxToForm, formToBbox, mapPackCommand } from "./mapPackCommand.js";
 import { OFFLINE_MESSAGE, describe, styles } from "./adminUi.js";
 import FormsPanel from "./FormsPanel.jsx";
 
@@ -449,8 +451,51 @@ function sessions(count) {
 // Areas
 // ---------------------------------------------------------------------------
 
-function AreaCard({ area, busy, notice, onRename }) {
+// The box an area's offline map pack is cut to. Degrees: copy them from any
+// map site's "what's here" (a corner's latitude and longitude). Saving it
+// builds nothing: the card then shows the command that does, run on the
+// server machine (scripts/build-map-pack.ps1).
+function AreaMapBox({ area, busy, onSave, onClose }) {
+  const [form, setForm] = useState(() => bboxToForm(area.bbox));
+  return (
+    <form
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (await onSave(area, formToBbox(form))) onClose();
+      }}
+    >
+      <p style={styles.muted}>
+        The map box: the corners of the area's offline map, in degrees. Keep it to the village or
+        ward; a bigger box is a bigger download for every phone in the area. Leave all four empty to
+        remove the box.
+      </p>
+      {BBOX_FIELDS.map(({ key, label }) => (
+        <label key={key} style={styles.label}>
+          {label}
+          <input
+            style={styles.field}
+            inputMode="decimal"
+            value={form[key]}
+            onChange={(e) => setForm((current) => ({ ...current, [key]: e.target.value }))}
+          />
+        </label>
+      ))}
+      <div style={styles.row}>
+        <button type="submit" disabled={busy}>
+          {busy ? "Saving…" : "Save map box"}
+        </button>
+        <button type="button" onClick={onClose} disabled={busy}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function AreaCard({ area, busy, notice, onRename, onSetBbox }) {
   const [name, setName] = useState(null); // null: not renaming
+  const [editingBox, setEditingBox] = useState(false);
+  const command = mapPackCommand(area);
 
   return (
     <li style={styles.card}>
@@ -465,7 +510,23 @@ function AreaCard({ area, busy, notice, onRename }) {
             <button onClick={() => setName(area.name)} disabled={busy}>
               Rename
             </button>
+            <button onClick={() => setEditingBox(true)} disabled={busy || editingBox}>
+              {area.bbox ? "Change map box" : "Set map box"}
+            </button>
           </div>
+          {editingBox ? (
+            <AreaMapBox area={area} busy={busy} onSave={onSetBbox} onClose={() => setEditingBox(false)} />
+          ) : command ? (
+            <p style={styles.muted}>
+              Map box: west {area.bbox.west}, south {area.bbox.south}, east {area.bbox.east}, north{" "}
+              {area.bbox.north}. To build its offline map, run this on the server machine from the
+              Setu folder:
+              <br />
+              <code style={{ overflowWrap: "anywhere" }}>{command}</code>
+            </p>
+          ) : (
+            <p style={styles.muted}>No map box: phones show this area's households on a blank grid.</p>
+          )}
         </>
       ) : (
         <form
@@ -521,6 +582,16 @@ function AreasPanel({ areas, busy, notice, act }) {
         `Renamed to ${renamed.name}. Workers see the new name after their next sync.`
     );
 
+  const onSetBbox = (area, bbox) =>
+    act(
+      areaSource(area.id),
+      () => setAreaBbox(area.id, bbox),
+      (saved) =>
+        saved.bbox
+          ? `Saved the map box of ${saved.name}. Build its map with the command shown, then phones can download it.`
+          : `Removed the map box of ${saved.name}.`
+    );
+
   return (
     <>
       <form style={styles.form} onSubmit={handleCreate}>
@@ -552,6 +623,7 @@ function AreasPanel({ areas, busy, notice, act }) {
               busy={busy}
               notice={notice}
               onRename={onRename}
+              onSetBbox={onSetBbox}
             />
           ))}
         </ul>

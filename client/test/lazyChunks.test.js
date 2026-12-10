@@ -4,7 +4,8 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Code only supervisors and admins use is loaded with React.lazy, so it stays
+// Code only supervisors and admins use (and the map, scanner and household card,
+// which everyone uses now and then) is loaded with React.lazy, so it stays
 // out of the app shell every field worker downloads and the service worker
 // precaches (vite.config.js). One static import from anywhere else would
 // quietly pull it back into that shell, and nothing would fail. This test is
@@ -38,6 +39,18 @@ const LAZY_GROUPS = [
   },
   { name: "conflict review", owns: inFolder("conflicts"), packages: [] },
   { name: "admin", owns: inFolder("admin"), packages: [] },
+  // Every role uses these, but not on every screen: the map, the scanner and
+  // the household card load on first use, and a field worker's phone warms
+  // them after an online sign-in (scan/warmFieldChunks.js), so they open
+  // offline later. packCache.js is the shell's small door into the map's
+  // storage (Remove account, area names on a card), so the shell may use it.
+  {
+    name: "field screens",
+    owns: (file) =>
+      (inFolder("maps")(file) && file !== "maps/packCache.js") ||
+      oneOf("scan/ScanScreen.jsx", "scan/qrDecoder.js", "scan/cameraRules.js", "records/HouseholdCard.jsx")(file),
+    packages: ["leaflet", "protomaps-leaflet", "pmtiles", "qr"],
+  },
 ];
 
 // `import x from "y"`, `import "y"` and `export ... from "y"`, across lines.

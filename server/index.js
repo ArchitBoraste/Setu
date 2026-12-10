@@ -13,6 +13,7 @@ import exportRoutes from "./routes/export.js";
 import { recordReviewRoutes, reviewQueueRoutes } from "./routes/reviews.js";
 import recordPrivacyRoutes from "./routes/recordPrivacy.js";
 import attachmentRoutes, { attachmentStore } from "./routes/attachments.js";
+import mapRoutes from "./routes/maps.js";
 import { startAttachmentSweeper } from "./attachments/cleanup.js";
 
 // Last-resort visibility. `node --watch` clears the terminal when it restarts
@@ -117,6 +118,9 @@ app.use("/api/duplicates", duplicateRoutes);
 // viewed under the same scope as their records. Every signed-in user; the
 // rules are in attachments/attachmentRules.js.
 app.use("/api/attachments", attachmentRoutes);
+// Offline map packs: one PMTiles file per area under MAP_PACK_DIR, scoped
+// like records (a worker gets their own area). See maps/mapRules.js.
+app.use("/api/maps", mapRoutes);
 
 // 404 handler — anything not matched above
 app.use((req, res) => {

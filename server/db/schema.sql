@@ -19,6 +19,11 @@ CREATE TABLE areas (
   id              CHAR(36)     NOT NULL,
   organization_id CHAR(36)     NOT NULL,
   name            VARCHAR(150) NOT NULL,
+  -- The extent of the area's offline map pack (migration 015); all NULL = none.
+  bbox_west       DECIMAL(9,6) NULL,
+  bbox_south      DECIMAL(9,6) NULL,
+  bbox_east       DECIMAL(9,6) NULL,
+  bbox_north      DECIMAL(9,6) NULL,
   created_at      DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at      DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
@@ -28,7 +33,15 @@ CREATE TABLE areas (
   -- what stops anyone being placed in another organisation's area.
   UNIQUE KEY uq_areas_org_id (organization_id, id),
   CONSTRAINT fk_areas_org FOREIGN KEY (organization_id)
-    REFERENCES organizations (id) ON DELETE RESTRICT
+    REFERENCES organizations (id) ON DELETE RESTRICT,
+  CONSTRAINT chk_areas_bbox CHECK (
+    (bbox_west IS NULL AND bbox_south IS NULL AND bbox_east IS NULL AND bbox_north IS NULL)
+    OR (bbox_west IS NOT NULL AND bbox_south IS NOT NULL
+        AND bbox_east IS NOT NULL AND bbox_north IS NOT NULL
+        AND bbox_west < bbox_east AND bbox_south < bbox_north
+        AND bbox_west >= -180 AND bbox_east <= 180
+        AND bbox_south >= -85.051129 AND bbox_north <= 85.051129)
+  )
 ) ENGINE=InnoDB;
 
 -- Field workers, supervisors, admins. Created online only.

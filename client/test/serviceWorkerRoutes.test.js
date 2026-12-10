@@ -16,6 +16,12 @@ const API_GETS = [
   `/api/attachments/${PHOTO}/status`,
   "/api/sync/pull",
   "/api/records/abc/review",
+  // Map packs: the phone keeps its own copy in Cache Storage under
+  // /map-packs/ (maps/packStore.js), written by the app after checking it.
+  // The service worker must never keep a second one, nor a partial 206.
+  "/api/maps",
+  `/api/maps/${PHOTO}`,
+  `/api/maps/${PHOTO}/pack`,
 ];
 
 const matches = (route, pathname) =>
@@ -35,5 +41,29 @@ describe("service worker runtime routes", () => {
   test("the lazy screens are still cached at runtime (the rule above did not swallow them)", () => {
     const screen = RUNTIME_CACHING.find((route) => matches(route, "/assets/DashboardScreen-abc123.js"));
     assert.equal(screen?.handler, "CacheFirst");
+  });
+
+  test("the field screens (map, scanner, card, QR codec) are cached at runtime too", () => {
+    for (const chunk of [
+      "/assets/MapScreen-abc123.js",
+      "/assets/MapScreen-abc123.css",
+      "/assets/ScanScreen-abc123.js",
+      "/assets/HouseholdCard-abc123.js",
+      "/assets/qrDecoder-abc123.js",
+      "/assets/qrCodec-abc123.js",
+    ]) {
+      const route = RUNTIME_CACHING.find((r) => matches(r, chunk));
+      assert.equal(route?.handler, "CacheFirst", chunk);
+    }
+  });
+
+  test("no route answers the app's own pack cache URLs: only the app reads them", () => {
+    for (const pathname of ["/map-packs/22222222-2222-4222-8222-222222222222.pmtiles", "/map-packs/areas.json"]) {
+      assert.deepEqual(
+        RUNTIME_CACHING.filter((route) => matches(route, pathname)),
+        [],
+        pathname
+      );
+    }
   });
 });

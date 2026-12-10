@@ -37,6 +37,32 @@ const SUPERVISOR_SCREENS = [
 ];
 const SCREEN_CHUNKS_GLOB = `**/{${SUPERVISOR_SCREENS.join(",")}}-*.{js,css}`;
 
+// ...and the field tools every role has but nobody needs to start the app:
+// the map (Leaflet, the Protomaps renderer and pmtiles, about 80 KB gzipped),
+// the QR scanner, the printable household card (with qr's encoder) and the
+// fallback QR decoder for browsers without a native one. Kept out so the
+// precache, which every phone downloads on every release, does not grow by
+// ~100 KB for screens many workers open rarely.
+//
+// Unlike the supervisor screens these are used offline, so each is fetched
+// while the server is reachable: the scanner, the card and (only where the
+// browser has no BarcodeDetector) the decoder in the background after an
+// online sign-in or unlock (src/scan/warmFieldChunks.js); the map the first
+// time it is opened online, which the Map screen says.
+const FIELD_SCREENS = ["MapScreen", "ScanScreen", "HouseholdCard", "qrDecoder", "qrCodec"];
+const FIELD_CHUNKS_GLOB = `**/{${FIELD_SCREENS.join(",")}}-*.{js,css}`;
+
+// qr's encoder module is imported by the card and, for its tables, by qr's
+// decoder: shared by two lazy chunks, the bundler would split it into a chunk
+// named after the package (qr-*.js), which the precache glob would pick up.
+// It is given a name of ours instead, qrCodec, so it is one of the family
+// above; checkLazyChunks() fails the build if the shell ever imports it. Only
+// the encoder module: the decoder stays in qrDecoder-*.js, which phones with
+// a native BarcodeDetector never fetch.
+const CODE_SPLITTING = {
+  groups: [{ name: "qrCodec", test: /node_modules[\\/]qr[\\/]index\.js$/ }],
+};
+
 // Which requests the runtime caches below answer. Workbox writes these
 // functions into sw.js as source text, so they cannot use this file's
 // constants and each lists its names again; checkLazyChunks() fails the build
@@ -48,6 +74,9 @@ const SCREEN_CHUNK_URL = ({ url, sameOrigin }) =>
   /^\/assets\/(?:DashboardScreen|ReviewQueueScreen|DuplicateQueueScreen|ConflictReviewScreen|AdminScreen|AccessLogScreen)-[^/]+\.(?:js|css)$/.test(
     url.pathname
   );
+const FIELD_CHUNK_URL = ({ url, sameOrigin }) =>
+  sameOrigin &&
+  /^\/assets\/(?:MapScreen|ScanScreen|HouseholdCard|qrDecoder|qrCodec)-[^/]+\.(?:js|css)$/.test(url.pathname);
 
 // The runtime cache for chunks kept out of the precache, keeping only a real
 // script or stylesheet. An SPA fallback answers a missing chunk (an old shell
@@ -86,6 +115,7 @@ function lazyChunkCache(cacheName, urlPattern, filesPerRelease) {
 const LAZY_CHUNK_FAMILIES = [
   { names: ["reporting"], urlPattern: REPORTING_CHUNK_URL },
   { names: SUPERVISOR_SCREENS, urlPattern: SCREEN_CHUNK_URL },
+  { names: FIELD_SCREENS, urlPattern: FIELD_CHUNK_URL },
 ];
 
 // Fails the build when the names above and the bundle disagree. Each mistake
@@ -193,6 +223,9 @@ export const RUNTIME_CACHING = [
   // charts are one script and one stylesheet; each screen is one script.
   lazyChunkCache("setu-reporting", REPORTING_CHUNK_URL, 2),
   lazyChunkCache("setu-screens", SCREEN_CHUNK_URL, SUPERVISOR_SCREENS.length),
+  // Two files for the map and the card (script and stylesheet), one each for
+  // the scanner, the decoder and the shared encoder.
+  lazyChunkCache("setu-field-screens", FIELD_CHUNK_URL, 7),
 ];
 
 const pwa = VitePWA({
@@ -214,7 +247,12 @@ const pwa = VitePWA({
     globPatterns: [PRECACHE_GLOB],
     // Replaces workbox's default ignore list, so its one entry is kept.
     // generateSW adds sw.js and its own runtime file to this list itself.
-    globIgnores: ["**/node_modules/**/*", REPORTING_CHUNK_GLOB, SCREEN_CHUNKS_GLOB],
+    globIgnores: [
+      "**/node_modules/**/*",
+      REPORTING_CHUNK_GLOB,
+      SCREEN_CHUNKS_GLOB,
+      FIELD_CHUNKS_GLOB,
+    ],
     cleanupOutdatedCaches: true,
 
     // Deep links such as /records/123 load the cached shell offline, and the
@@ -251,6 +289,11 @@ const API_PROXY = {
 
 export default defineConfig({
   plugins: [react(), pwa, checkLazyChunks()],
+  build: {
+    rolldownOptions: {
+      output: { codeSplitting: CODE_SPLITTING },
+    },
+  },
   server: {
     port: 5173,
     // Fail instead of drifting to 5174 when something else holds 5173: a

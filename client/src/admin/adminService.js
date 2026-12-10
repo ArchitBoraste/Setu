@@ -59,6 +59,11 @@ export function renameArea(areaId, name) {
   return apiFetch(`${ADMIN_PATH}/areas/${areaId}`, { method: "PATCH", body: { name } });
 }
 
+// The box the area's offline map pack is cut to, or null to clear it.
+export function setAreaBbox(areaId, bbox) {
+  return apiFetch(`${ADMIN_PATH}/areas/${areaId}`, { method: "PATCH", body: { bbox } });
+}
+
 // Form versions. Online-only like everything above: two admins publishing from
 // two offline phones would each mint the same version number.
 

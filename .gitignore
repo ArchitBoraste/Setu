@@ -16,5 +16,9 @@ bench/results/**
 !bench/results/**/
 !bench/results/**/*.md
 !bench/results/**/*.csv
-# photo files uploaded to a development server (ATTACHMENT_DIR): household data
+# photo files uploaded to a development server (ATTACHMENT_DIR): household data,
+# and offline map packs (MAP_PACK_DIR, default server/data/maps): large, rebuilt
 server/data/
+
+# the pmtiles CLI an admin downloads to build map packs: never in the repo
+pmtiles.exe

@@ -16,6 +16,7 @@ import RemoveAccountPanel from "./records/RemoveAccountPanel.jsx";
 import { DATABASE_OUTDATED_EVENT } from "./db/index.js";
 import { refreshForms } from "./sync/formSync.js";
 import { registerInstall } from "./sync/deviceRegistration.js";
+import { warmFieldChunks } from "./scan/warmFieldChunks.js";
 
 // Every screen drawn only for supervisors or admins is loaded when first drawn,
 // so none of them is in the app shell every field worker downloads. Each
@@ -377,6 +378,10 @@ export default function App() {
         // on is numbered on the spot, offline. The same prefix every time;
         // a failure here only means the next sync asks instead.
         void registerInstall().catch(() => {});
+        // And the scanner, the household card and (where the browser has no
+        // QR detector) the decoder, so they open offline from the first time
+        // a worker needs them. Not the map: that is opened once online.
+        void warmFieldChunks(result.user);
       }
     });
 
@@ -386,6 +391,10 @@ export default function App() {
       await prepare();
       setSession((current) => ({ ...current, user }));
       setLockReason(null);
+      // Also here: after a deploy a worker unlocks rather than signs in, and
+      // the new build's chunk names must be fetched while there is a network.
+      // It asks the server first and fetches nothing if that fails.
+      void warmFieldChunks(user);
     });
 
   const handleSignOut = () =>

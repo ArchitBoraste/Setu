@@ -90,6 +90,15 @@ const attachmentDir = path.resolve(
   process.env.ATTACHMENT_DIR?.trim() || "data/attachments"
 );
 
+// Where offline map packs are kept (maps/mapPackStore.js): one PMTiles file
+// per area, <area id>.pmtiles, placed there by an admin with
+// scripts/build-map-pack.ps1. Public map data, no household data, but too big
+// for MySQL. Relative paths are read from the server folder, like photos.
+const mapPackDir = path.resolve(
+  fileURLToPath(new URL("..", import.meta.url)),
+  process.env.MAP_PACK_DIR?.trim() || "data/maps"
+);
+
 function positiveNumber(name, fallback) {
   const text = process.env[name]?.trim();
   if (!text) return fallback;
@@ -139,5 +148,8 @@ export const config = {
     dir: attachmentDir,
     limits: Object.freeze(attachmentLimits),
     grantKey: attachmentGrantKey,
+  },
+  maps: {
+    dir: mapPackDir,
   },
 };

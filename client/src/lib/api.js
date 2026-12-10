@@ -83,6 +83,7 @@ async function send(
     accessToken,
     responseType = "json",
     timeoutMs = REQUEST_TIMEOUT_MS,
+    signal,
   } = {}
 ) {
   // Relative /api paths only: the Vite dev proxy and production Nginx both route
@@ -102,7 +103,9 @@ async function send(
       method,
       headers,
       body: rawBody !== undefined ? rawBody : body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
+      // The caller's signal (a Cancel button) as well as the timeout, when
+      // there is one.
+      signal: signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal]) : AbortSignal.timeout(timeoutMs),
     });
   } catch (error) {
     // fetch() rejects with a TypeError when no connection could be made, and with
@@ -118,6 +121,11 @@ async function send(
   if (UPSTREAM_UNREACHABLE_STATUSES.has(response.status)) {
     throw new NetworkError(`Server unreachable (HTTP ${response.status})`);
   }
+
+  // The Response itself, unread, for a download whose progress the caller
+  // shows as the body streams in (a map pack). Reading it is the caller's job,
+  // and a failure mid-body is the caller's to report.
+  if (responseType === "response" && response.ok) return response;
 
   if (responseType === "blob" && response.ok) {
     try {
@@ -249,11 +257,17 @@ function refreshAccessToken(startedWith) {
  * A photo is the same (an <img src> cannot either): it is fetched as a blob
  * and shown from an object URL.
  *
+ * Pass `responseType: "response"` for the unread Response of a download whose
+ * progress is shown while it streams, and `signal` to let the person cancel it.
+ *
  * Pass `rawBody` (bytes) instead of `body` to upload a photo chunk, and
  * `headers` for the extra headers that needs.
  */
-export async function apiFetch(path, { method, body, rawBody, headers, auth = true, responseType, timeoutMs } = {}) {
-  const options = { method, body, rawBody, headers, responseType, timeoutMs };
+export async function apiFetch(
+  path,
+  { method, body, rawBody, headers, auth = true, responseType, timeoutMs, signal } = {}
+) {
+  const options = { method, body, rawBody, headers, responseType, timeoutMs, signal };
   if (!auth) return send(path, options);
 
   const stored = await getAuthRow();

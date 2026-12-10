@@ -1,0 +1,149 @@
+/* The printable household card (HouseholdCard.jsx). Imported only by its lazy
+   chunk, so this stylesheet ships with it, never in the app shell.
+
+   ON SCREEN: an overlay previewing the paper, light whatever the device's
+   scheme. IN PRINT: only the card; #root, and every button of the app, is
+   hidden, because the card is a portal outside it. The page size is written
+   by the component (@page cannot be switched by a class). */
+
+.setu-card {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  overflow: auto;
+  background: #d4d4d8;
+  color: #191919;
+  color-scheme: light;
+  font-family: system-ui, 'Segoe UI', Roboto, sans-serif;
+  text-align: left;
+}
+
+html.setu-card-open body {
+  overflow: hidden;
+}
+
+.setu-card-toolbar {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.5rem 1rem;
+  background: #ffffff;
+  border-bottom: 1px solid #c2c2c2;
+  font-size: 14px;
+}
+
+.setu-card-sheet {
+  box-sizing: border-box;
+  margin: 1rem auto;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  padding: 0;
+}
+
+.setu-card-sheet-A6 {
+  width: 105mm;
+  height: 148mm;
+}
+
+/* A4 with the A6 card in its top-left corner and cut marks around it. */
+.setu-card-sheet-A4 {
+  width: 210mm;
+  height: 297mm;
+}
+
+.setu-card-sheet-A4 .setu-card-face {
+  outline: 0.3mm dashed #777;
+}
+
+.setu-card-face {
+  box-sizing: border-box;
+  width: 105mm;
+  height: 148mm;
+  padding: 8mm 9mm;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3mm;
+  color: #000000;
+}
+
+.setu-card-brand {
+  margin: 0;
+  font-size: 11pt;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.setu-card-qr {
+  width: 62mm;
+  height: 62mm;
+}
+
+/* Large and monospaced: read aloud over a phone, or typed in by hand when
+   the camera cannot read a creased card. */
+.setu-card-code {
+  margin: 0;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 22pt;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.setu-card-line {
+  align-self: stretch;
+  display: flex;
+  gap: 2mm;
+  align-items: flex-end;
+  margin: 0;
+  font-size: 11pt;
+}
+
+.setu-card-line > span:first-child {
+  white-space: nowrap;
+}
+
+.setu-card-blank {
+  flex: 1;
+  border-bottom: 0.3mm solid #000000;
+  min-height: 7mm;
+}
+
+.setu-card-note {
+  margin: auto 0 0;
+  font-size: 8.5pt;
+  color: #333333;
+  text-align: center;
+}
+
+@media print {
+  html.setu-card-open,
+  html.setu-card-open body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    color-scheme: light;
+    overflow: visible !important;
+  }
+
+  html.setu-card-open #root {
+    display: none !important;
+  }
+
+  .setu-card {
+    position: static;
+    inset: auto;
+    overflow: visible;
+    background: #ffffff;
+  }
+
+  .setu-card-toolbar {
+    display: none !important;
+  }
+
+  .setu-card-sheet {
+    margin: 0;
+    box-shadow: none;
+  }
+}

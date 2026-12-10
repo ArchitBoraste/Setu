@@ -41,6 +41,8 @@ import {
 } from "../forms/formRules.js";
 import { isLocationAnswer } from "../forms/location.js";
 import { EDIT_BLOCK, editBlockReason, seesWholeOrganisation } from "./scope.js";
+import { recordMatchesSearch } from "./recordSearch.js";
+import { describeDuplicate, findLikelyDuplicates } from "../duplicates/localDuplicates.js";
 import { VISIT_GROUP, VISIT_GROUPS, localDateKey, visitsDue } from "./visitsDue.js";
 
 // Temporary capture screen, drawn from the published form definitions this
@@ -116,6 +118,10 @@ const LIST_FILTER = { ALL: "all", NEEDS_FIXING: "needs_fixing" };
 const styles = {
   section: { marginTop: "2rem", borderTop: "1px solid #ddd", paddingTop: "1rem" },
   row: { borderBottom: "1px solid #eee", padding: "0.5rem 0" },
+  // The household's short code: what a worker writes on the card and reads
+  // back over the phone, so monospace and first on the line.
+  code: { fontFamily: "ui-monospace, monospace", fontWeight: 700, letterSpacing: "0.03em" },
+  search: { display: "block", width: "100%", maxWidth: 360, padding: "0.4rem", margin: "0.5rem 0" },
   badge: (state) => ({
     display: "inline-block",
     padding: "0.1rem 0.5rem",
@@ -575,6 +581,19 @@ function ReviewPanel({ record, review, badge }) {
   );
 }
 
+/**
+ * The record's short code, or why it has none yet. A record saved before this
+ * install had its prefix is numbered at the next sync, before it is sent; a
+ * record an older build sent has none until the server numbers it.
+ */
+function ShortCode({ record }) {
+  if (record.shortCode) return <span style={styles.code}>{record.shortCode}</span>;
+  if (record.syncedVersion === null || record.syncedVersion === undefined) {
+    return <span style={styles.muted}>(code at next sync)</span>;
+  }
+  return null;
+}
+
 function RecordRow({
   record,
   review,
@@ -604,6 +623,7 @@ function RecordRow({
 
   return (
     <li style={styles.row}>
+      <ShortCode record={record} />{" "}
       <span style={styles.badge(record.syncState)}>{record.syncState}</span>{" "}
       {badge && (
         <>
@@ -936,6 +956,34 @@ function SyncNotice({ summary }) {
 }
 
 /** What the form heading says about the version on screen. */
+/**
+ * "Possible duplicate of K7QM-00042 (Sunita Patil, 30 m away)", with why, and
+ * the two ways on. Nothing here can stop the save.
+ */
+function DuplicatePrompt({ check, catalog, busy, onOpen, onSaveAnyway }) {
+  return (
+    <div style={styles.notice("warn")} role="alert">
+      {check.matches.map((match) => (
+        <p key={match.record.id} style={{ margin: "0 0 0.5rem" }}>
+          <strong>{describeDuplicate(match, definitionOf(match.record, catalog))}</strong>
+          <br />
+          <span>{match.reasons.join(" · ")}</span>{" "}
+          <button type="button" disabled={busy} onClick={() => onOpen(match.record)}>
+            Open existing
+          </button>
+        </p>
+      ))}
+      <p style={{ margin: 0 }}>
+        Opening the existing record drops what you typed here. If this is a different
+        household, save it.{" "}
+        <button type="button" disabled={busy} onClick={onSaveAnyway}>
+          Save anyway
+        </button>
+      </p>
+    </div>
+  );
+}
+
 function formCaption(form) {
   const { definition, editingId, builtin } = form;
   if (editingId) {
@@ -974,6 +1022,11 @@ export default function CaptureScreen() {
   // recordId -> the latest supervisor review this device holds.
   const [reviews, setReviews] = useState(() => new Map());
   const [listFilter, setListFilter] = useState(LIST_FILTER.ALL);
+  // What is typed in the list's search box: a short code or part of a name.
+  const [search, setSearch] = useState("");
+  // A new record that looks like one already on this phone, waiting for the
+  // worker to choose: { payload, definition, matches }. See handleSubmit.
+  const [duplicateCheck, setDuplicateCheck] = useState(null);
   const [pending, setPending] = useState(0);
   const [lastSyncAt, setLastSyncAt] = useState(null);
   const [deviceCounts, setDeviceCounts] = useState(null);
@@ -1096,6 +1149,7 @@ export default function CaptureScreen() {
   const resetForm = () => {
     setForm(freshForm(catalog));
     setProblems({});
+    setDuplicateCheck(null);
   };
 
   const handleChange = (values) => {
@@ -1107,6 +1161,9 @@ export default function CaptureScreen() {
       )
     );
     setForm((current) => ({ ...current, values }));
+    // The question was about the answers as they were; changed answers are
+    // checked again at the next save.
+    setDuplicateCheck(null);
   };
 
   const handleSubmit = (event) => {
@@ -1121,7 +1178,27 @@ export default function CaptureScreen() {
     setProblems(found);
     if (Object.keys(found).length > 0) return;
 
-    return run(async () => {
+    // A NEW record that looks like one on this phone: ask once, before
+    // saving. Never a refusal — "Save anyway" saves exactly these answers —
+    // and a check that throws is skipped, never in the way of a save.
+    if (!editingId) {
+      let matches = [];
+      try {
+        matches = findLikelyDuplicates({ payload, definition, records, catalog });
+      } catch (err) {
+        console.warn("[capture] duplicate check skipped", err);
+      }
+      if (matches.length > 0) {
+        setDuplicateCheck({ payload, definition, matches });
+        return;
+      }
+    }
+
+    return save({ definition, editingId, payload });
+  };
+
+  const save = ({ definition, editingId, payload }) =>
+    run(async () => {
       if (editingId) {
         // The record keeps its form version: updateRecord changes the payload
         // only, and the payload was built from that same version's fields.
@@ -1135,6 +1212,22 @@ export default function CaptureScreen() {
       }
       resetForm();
     });
+
+  // "Save anyway": the answers exactly as they were when the question was
+  // asked.
+  const handleSaveAnyway = () => {
+    if (!duplicateCheck) return;
+    const { payload, definition } = duplicateCheck;
+    setDuplicateCheck(null);
+    return save({ definition, editingId: null, payload });
+  };
+
+  // "Open existing": the household's record instead of a second one. What
+  // was typed is dropped, which the prompt says before the button is pressed.
+  const handleOpenExisting = (record) => {
+    setDuplicateCheck(null);
+    handleEdit(record);
+    setScrollRequest((count) => count + 1);
   };
 
   const handleEdit = (record) => {
@@ -1211,7 +1304,9 @@ export default function CaptureScreen() {
 
   // The same: a fix saved offline takes its record off this list at once.
   const toFix = records.filter((record) => needsFixing(record, reviews.get(record.id) ?? null));
-  const shown = listFilter === LIST_FILTER.NEEDS_FIXING ? toFix : records;
+  const shown = (listFilter === LIST_FILTER.NEEDS_FIXING ? toFix : records).filter((record) =>
+    recordMatchesSearch(record, search, definitionOf(record, catalog))
+  );
 
   return (
     <div style={styles.section}>
@@ -1267,6 +1362,16 @@ export default function CaptureScreen() {
           <div ref={formTop} />
           {formNotice && <p style={styles.notice("warn")}>{formNotice}</p>}
 
+          {duplicateCheck && (
+            <DuplicatePrompt
+              check={duplicateCheck}
+              catalog={catalog}
+              busy={busy}
+              onOpen={handleOpenExisting}
+              onSaveAnyway={handleSaveAnyway}
+            />
+          )}
+
           {form.definition ? (
             <>
               <p style={styles.muted}>{formCaption(form)}</p>
@@ -1308,11 +1413,22 @@ export default function CaptureScreen() {
             </button>
           </div>
 
+          <input
+            type="search"
+            style={styles.search}
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Search by code (K7QM-00042) or name"
+            aria-label="Search records by short code or name"
+          />
+
           {shown.length === 0 ? (
             <p style={styles.muted}>
-              {listFilter === LIST_FILTER.NEEDS_FIXING
-                ? "Nothing has been sent back for fixing."
-                : "Nothing captured yet."}
+              {search.trim() !== ""
+                ? `No record on this phone matches "${search.trim()}".`
+                : listFilter === LIST_FILTER.NEEDS_FIXING
+                  ? "Nothing has been sent back for fixing."
+                  : "Nothing captured yet."}
             </p>
           ) : (
             <ul style={{ listStyle: "none", padding: 0 }}>

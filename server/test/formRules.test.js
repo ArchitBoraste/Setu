@@ -347,8 +347,75 @@ describe("checkKeyStability", () => {
   });
 });
 
+describe("validateDefinition: the duplicate check fields", () => {
+  const FIELDS = [
+    { key: "head", label: "Head of household", type: "text" },
+    { key: "mobile", label: "Mobile", type: "text" },
+    { key: "landline", label: "Landline", type: "number" },
+    { key: "home", label: "Home", type: "location" },
+    { key: "visitDate", label: "Visit date", type: "date" },
+    { key: "water", label: "Water", type: "select", options: ["Piped", "Well"] },
+  ];
+  const withMatch = (matchFields, fields = FIELDS) =>
+    validateDefinition({ title: "T", fields, matchFields });
+  const props = (result) => result.error?.errors.map((e) => [e.index, e.prop]);
+
+  test("absent or null means none marked: every role null", () => {
+    const none = { name: null, phone: null, location: null };
+    assert.deepEqual(validateDefinition({ title: "T", fields: FIELDS }).value.matchFields, none);
+    assert.deepEqual(withMatch(null).value.matchFields, none);
+    assert.deepEqual(withMatch({}).value.matchFields, none);
+  });
+
+  test("a text name, a text or number phone, a location location", () => {
+    assert.deepEqual(withMatch({ name: "head", phone: "mobile", location: "home" }).value.matchFields, {
+      name: "head",
+      phone: "mobile",
+      location: "home",
+    });
+    assert.equal(withMatch({ phone: "landline" }).value.matchFields.phone, "landline");
+  });
+
+  test("a field of the wrong type is refused on its card", () => {
+    assert.deepEqual(props(withMatch({ name: "visitDate" })), [[4, "matchFields.name"]]);
+    assert.deepEqual(props(withMatch({ phone: "water" })), [[5, "matchFields.phone"]]);
+    assert.deepEqual(props(withMatch({ location: "head" })), [[0, "matchFields.location"]]);
+    assert.deepEqual(props(withMatch({ name: "landline" })), [[2, "matchFields.name"]]);
+  });
+
+  test("a key that names no field is refused at the top of the form", () => {
+    assert.deepEqual(props(withMatch({ name: "nobody" })), [[null, "matchFields.name"]]);
+  });
+
+  test("one field plays one role", () => {
+    const result = withMatch({ name: "mobile", phone: "mobile" });
+    assert.deepEqual(props(result), [[1, "matchFields.phone"]]);
+    assert.match(result.error.errors[0].message, /already the household name/);
+  });
+
+  test("anything but an object of the three roles is refused", () => {
+    assert.deepEqual(props(withMatch("head")), [[null, "matchFields"]]);
+    assert.deepEqual(props(withMatch({ email: "mobile" })), [[null, "matchFields"]]);
+    assert.deepEqual(props(withMatch({ name: 3 })), [[null, "matchFields.name"]]);
+  });
+});
+
 describe("planPublish", () => {
   const draft = { title: "Survey", fields: [{ key: "a", label: "A", type: "text" }] };
+
+  test("the duplicate check fields are published with the fields, and re-checked against them", () => {
+    const marked = { ...draft, matchFields: { name: "a", phone: null, location: null } };
+    assert.deepEqual(planPublish({ draft: marked, published: [] }).value.matchFields, {
+      name: "a",
+      phone: null,
+      location: null,
+    });
+    const retyped = { ...marked, fields: [{ key: "a", label: "A", type: "date" }] };
+    assert.equal(
+      planPublish({ draft: retyped, published: [] }).error?.errors[0].prop,
+      "matchFields.name"
+    );
+  });
 
   test("the first version of a form is 1, and each next one is one above the latest", () => {
     assert.equal(planPublish({ draft, published: [] }).value.version, 1);

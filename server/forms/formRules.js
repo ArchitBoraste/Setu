@@ -5,7 +5,8 @@
 // — it refuses a household visit that should have been kept, or keeps one that
 // the next reader cannot interpret — so every rule is tested with literals.
 //
-// A DEFINITION is { title, fields, followUpField }, where each field is
+// A DEFINITION is { title, fields, followUpField, matchFields }, where each
+// field is
 //
 //   { key, label, type, required, ...type-specific }
 //
@@ -23,6 +24,12 @@
 // ("Visits due"); the server only checks that it names a date field of the
 // same version. A single key rather than a flag on each field, so "at most one"
 // is a fact of the shape instead of a rule someone has to remember to check.
+//
+// matchFields is { name, phone, location }: which field duplicate detection
+// reads as the household's name (a text field), its phone number (text or
+// number) and its location (a location field), each a key or null. One key
+// per role for the same reason as followUpField, and no field in two roles.
+// See server/duplicates/matchRules.js.
 //
 // An unanswered field is null, or absent, for every type. "Nobody answered"
 // and "answered zero / no" are different facts about a household.
@@ -288,11 +295,102 @@ function checkFollowUpField(followUpField, fields) {
   return { value: followUpField };
 }
 
+// Which field types may play each duplicate-detection role.
+export const MATCH_ROLE_TYPES = Object.freeze({
+  name: Object.freeze(["text"]),
+  phone: Object.freeze(["text", "number"]),
+  location: Object.freeze(["location"]),
+});
+
+const MATCH_ROLE_LABELS = { name: "name", phone: "phone number", location: "location" };
+
+/** { name: null, phone: null, location: null }: no field marked. */
+export function emptyMatchFields() {
+  return { name: null, phone: null, location: null };
+}
+
 /**
- * A whole definition: { title, fields, followUpField }.
+ * Which fields duplicate detection reads. Returns { value: { name, phone,
+ * location } } with absent roles as null, or { errors } in validateDefinition's
+ * shape. Absent altogether means none marked, which is every form built before
+ * duplicate detection existed.
+ */
+function checkMatchFields(matchFields, fields) {
+  if (matchFields === null || matchFields === undefined) return { value: emptyMatchFields() };
+  if (!isPlainObject(matchFields)) {
+    return {
+      errors: [
+        { index: null, key: null, prop: "matchFields", message: "Duplicate check fields must be an object." },
+      ],
+    };
+  }
+
+  const errors = [];
+  for (const role of Object.keys(matchFields)) {
+    if (!Object.hasOwn(MATCH_ROLE_TYPES, role)) {
+      errors.push({
+        index: null,
+        key: null,
+        prop: "matchFields",
+        message: `${quote(role)} is not a duplicate check role. The roles are name, phone and location.`,
+      });
+    }
+  }
+
+  const value = emptyMatchFields();
+  const roleOf = new Map(); // field key -> the role it already plays
+  for (const role of Object.keys(MATCH_ROLE_TYPES)) {
+    const key = matchFields[role];
+    if (key === null || key === undefined) continue;
+    const prop = `matchFields.${role}`;
+    const label = MATCH_ROLE_LABELS[role];
+
+    if (typeof key !== "string") {
+      errors.push({ index: null, key: null, prop, message: `The household ${label} must be chosen by its field's key.` });
+      continue;
+    }
+    const index = fields.findIndex((field) => isPlainObject(field) && field.key === key);
+    if (index === -1) {
+      errors.push({
+        index: null,
+        key: null,
+        prop,
+        message: `The household ${label} ${quote(key)} is not a question on this form.`,
+      });
+      continue;
+    }
+    const allowed = MATCH_ROLE_TYPES[role];
+    if (!allowed.includes(fields[index].type)) {
+      errors.push({
+        index,
+        key,
+        prop,
+        message: `Only a ${allowed.join(" or ")} question can be the household ${label}.`,
+      });
+      continue;
+    }
+    if (roleOf.has(key)) {
+      errors.push({
+        index,
+        key,
+        prop,
+        message: `This question is already the household ${MATCH_ROLE_LABELS[roleOf.get(key)]}. One question plays one role.`,
+      });
+      continue;
+    }
+    roleOf.set(key, role);
+    value[role] = key;
+  }
+
+  return errors.length > 0 ? { errors } : { value };
+}
+
+/**
+ * A whole definition: { title, fields, followUpField, matchFields }.
  *
- * Returns { value: { title, fields, followUpField } } with everything
- * normalised (followUpField null when none is chosen), or
+ * Returns { value: { title, fields, followUpField, matchFields } } with
+ * everything normalised (followUpField null when none is chosen, matchFields
+ * with every role present and null when unmarked), or
  *   { error: { reason, message, errors: [{ index, key, prop, message }] } }
  * listing EVERY problem, not just the first, so the builder can mark each
  * field at once. `index` is the field's position in the array sent (null for
@@ -361,8 +459,18 @@ export function validateDefinition(definition) {
   const followUp = checkFollowUpField(definition.followUpField, fields);
   if (followUp.errors) errors.push(...followUp.errors);
 
+  const match = checkMatchFields(definition.matchFields, fields);
+  if (match.errors) errors.push(...match.errors);
+
   if (errors.length > 0) return failDefinition(errors);
-  return { value: { title, fields: clean, followUpField: followUp.value } };
+  return {
+    value: {
+      title,
+      fields: clean,
+      followUpField: followUp.value,
+      matchFields: match.value,
+    },
+  };
 }
 
 function failDefinition(errors) {
@@ -433,7 +541,7 @@ export function latestPublished(published) {
  * checked against may have moved since.
  *
  * @param {object} args
- * @param {object} args.draft      { title, fields, followUpField }
+ * @param {object} args.draft      { title, fields, followUpField, matchFields }
  * @param {Array}  args.published  every published version of the same form type
  */
 export function planPublish({ draft, published }) {
@@ -449,6 +557,7 @@ export function planPublish({ draft, published }) {
       title: checked.value.title,
       fields: checked.value.fields,
       followUpField: checked.value.followUpField,
+      matchFields: checked.value.matchFields,
       version: latest === null ? 1 : latest.version + 1,
     },
   };

@@ -10,6 +10,8 @@ import { samePayload } from "../lib/payload.js";
 import { SYNC_STATE } from "../records/syncState.js";
 import { belongsToPushQueue, canSeeRecord } from "../records/scope.js";
 import { refreshForms } from "./formSync.js";
+import { ensureShortCodes, registerInstall } from "./deviceRegistration.js";
+import { renumber } from "../records/shortCodeStore.js";
 import {
   PULL_ACTION,
   RESOLUTION_ACTION,
@@ -45,6 +47,14 @@ const REVIEWS_PATH = "/api/sync/reviews";
 // connectivity windows a field phone actually gets, and a dropped response costs
 // one batch of uncertainty rather than the whole queue's.
 const PUSH_BATCH_SIZE = 50;
+// How many times one sync renumbers records whose short code the server
+// refused, before leaving them for the next sync. Once is the normal case (the
+// server forgot this install, or two installs share an id); the bound is so a
+// server that refuses every code cannot hold a sync in a loop.
+const MAX_RENUMBER_ROUNDS = 3;
+// The reason the server gives a refused short code. Not final, unlike every
+// other rejection: the device takes its next number and pushes again itself.
+const SHORT_CODE_CONFLICT = "short_code_conflict";
 
 const MAX_PUSH_ATTEMPTS = 4;
 const BASE_BACKOFF_MS = 1_000;
@@ -105,6 +115,9 @@ const SYNC_CURSOR_PREFIX = "syncCursor:";
 const LAST_SYNC_PREFIX = "serverSyncedAt:";
 
 const cursorKey = (userId) => `${SYNC_CURSOR_PREFIX}${userId}`;
+// Set by the Dexie upgrade that brought short codes (db/index.js, version
+// 10): this user's next pull reads every record from the beginning, once.
+const refetchKey = (userId) => `refetchAll:${userId}`;
 const lastSyncKey = (userId) => `${LAST_SYNC_PREFIX}${userId}`;
 
 // Fired after every sync attempt so any screen showing record state can re-read.
@@ -197,6 +210,10 @@ function toWire(row, deviceId) {
     // edit was made from.
     baseVersion: row.syncedVersion ?? null,
     deleted: row.deletedAt !== null,
+    // Read by the server only from the push that inserts the record, and
+    // ignored on every later one. ensureShortCodes() numbered every unsent row
+    // before this push began.
+    shortCode: row.shortCode ?? null,
   };
 }
 
@@ -266,7 +283,7 @@ async function pushBatchWithRetry(records) {
  * was sent. The request took time, and during it the worker may have edited the
  * record, signed out, or had the device wiped.
  */
-async function applyResults(user, sentById, results, summary) {
+async function applyResults(user, sentById, results, summary, refusedCodes) {
   await db.transaction("rw", db.records, async () => {
     for (const result of results) {
       const sent = sentById.get(result.id);
@@ -308,6 +325,9 @@ async function applyResults(user, sentById, results, summary) {
           // and the server has just filed it under the real one. Null is a real
           // answer here (a user with no area); only a missing field is not.
           ...(result.areaId !== undefined ? { areaId: result.areaId } : {}),
+          // And the code the record is known by on the server: the one sent,
+          // or for a replayed insert from an older build, none.
+          ...(result.shortCode !== undefined ? { shortCode: result.shortCode } : {}),
         });
         summary.accepted += 1;
         continue;
@@ -327,6 +347,15 @@ async function applyResults(user, sentById, results, summary) {
           syncError: null,
         });
         summary.conflicts += 1;
+        continue;
+      }
+
+      if (result.status === PUSH_STATUS.REJECTED && result.reason === SHORT_CODE_CONFLICT) {
+        // The one rejection that is not final, and not the worker's to fix:
+        // the code is taken, or not this install's. The row stays PENDING and
+        // pushPending() renumbers it and sends it again.
+        refusedCodes.add(row.id);
+        summary.renumbered += 1;
         continue;
       }
 
@@ -364,6 +393,7 @@ async function pushPending(user, summary) {
   // Read once for the whole push: it is one value per install, and asking per
   // batch would open a Dexie transaction for something that cannot change.
   const deviceId = await getDeviceId();
+  let renumberRounds = 0;
 
   for (;;) {
     const batch = await collectPendingBatch(user, seen);
@@ -372,12 +402,32 @@ async function pushPending(user, summary) {
     const sentById = new Map(batch.map((row) => [row.id, row]));
     summary.attempted += batch.length;
 
+    const refusedCodes = new Set();
     const response = await pushBatchWithRetry(batch.map((row) => toWire(row, deviceId)));
-    await applyResults(user, sentById, response.results ?? [], summary);
+    await applyResults(user, sentById, response.results ?? [], summary, refusedCodes);
 
     // Marked seen whatever the answer was, including the rows that stayed
     // pending, so this run cannot loop on them.
     for (const row of batch) seen.add(row.id);
+
+    // SHORT_CODE_CONFLICT: ask the server for this install's prefix again
+    // (it may have changed, if the server lost the registration), give the
+    // refused records the next numbers, and let this run send them again.
+    // Bounded, so a server that refuses every code ends the loop.
+    if (refusedCodes.size > 0 && renumberRounds < MAX_RENUMBER_ROUNDS) {
+      renumberRounds += 1;
+      try {
+        await registerInstall();
+      } catch (error) {
+        // Without a confirmed prefix, new numbers could be refused for the
+        // same reason. The rows stay pending for the next sync; what this one
+        // already pushed is not undone by giving up here.
+        console.warn("[sync] could not re-register for short codes", error);
+        continue;
+      }
+      await renumber([...refusedCodes]);
+      for (const id of refusedCodes) seen.delete(id);
+    }
   }
 }
 
@@ -492,6 +542,9 @@ function toLocalRow(remote, organizationId, previous) {
     serverUpdatedAt: remote.updatedAt,
     // The server has confirmed this version by definition: it just sent it.
     syncedVersion: remote.version,
+    // The server's code. A server from before codes sends none, and the
+    // device keeps what it had rather than forgetting it.
+    shortCode: remote.shortCode !== undefined ? remote.shortCode : (previous?.shortCode ?? null),
     serverConflict: null,
     // Carried across, because this is a whole-row put and every field not named
     // here is dropped. A supervisor's decision is news the worker has not
@@ -984,6 +1037,13 @@ async function pullChanges(user, summary) {
   // this phone raised and the record half can leave out this phone's own
   // writes. One value per install; read once per sync.
   const deviceId = await getDeviceId();
+  // Once, after the upgrade that brought short codes: the record pages read
+  // from the beginning, this install's own writes included, so every record
+  // it holds learns the code the server gave it (pulledMetadataPatch). A
+  // wider window than the other feeds is safe — records are applied by
+  // version, and a re-read is a SKIP — and the cursor still moves only after
+  // all three.
+  const refetchAll = Boolean((await db.meta.get(refetchKey(user.userId)))?.value);
 
   // The same request on every page of both halves: the cursor and the scope it
   // was advanced in. The server honours the one only alongside the other.
@@ -1010,9 +1070,10 @@ async function pullChanges(user, summary) {
 
   await pullRecords(current, summary, {
     ...request,
+    ...(refetchAll ? { since: null } : {}),
     until,
     servedScope: served.key,
-    deviceId,
+    deviceId: refetchAll ? null : deviceId,
   });
 
   // After every feed, never before the resolutions: a flagged row that was a
@@ -1040,6 +1101,7 @@ async function pullChanges(user, summary) {
     });
   }
   await db.meta.put({ key: lastSyncKey(user.userId), value: until });
+  if (refetchAll) await db.meta.delete(refetchKey(user.userId));
 }
 
 function emptySummary() {
@@ -1049,6 +1111,8 @@ function emptySummary() {
     conflicts: 0,
     rejected: 0,
     failed: 0,
+    // Records whose short code the server refused, renumbered and sent again.
+    renumbered: 0,
     // Pull side. `pulled` is everything the window returned; `received` counts
     // only rows this device had never seen, which is the number a worker cares
     // about. `heldBack` is rows the server sent that were deliberately NOT
@@ -1109,6 +1173,13 @@ async function executeSync() {
       if (error instanceof NotAuthenticatedError) throw error;
       console.warn("[sync] forms not refreshed", error);
     }
+
+    // SHORT CODES BEFORE THE PUSH. A code is read only from the push that
+    // inserts a record, so every unsent record is numbered first; an install
+    // with no prefix yet asks for one here. If it cannot, the sync stops
+    // before anything is sent, rather than send records that would then never
+    // have a code.
+    await ensureShortCodes();
 
     // PUSH, THEN PULL. Not a preference — the other order silently destroys
     // work.

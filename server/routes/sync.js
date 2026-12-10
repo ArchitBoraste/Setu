@@ -9,7 +9,9 @@ import {
   REJECT_REASON,
   canonicalJson,
   classifyPush,
+  isShortCodeDuplicate,
   mayWrite,
+  shortCodeVerdict,
   validateEnvelope,
 } from "../sync/pushRules.js";
 import {
@@ -24,6 +26,7 @@ import {
 import { SCOPE_KIND, scopeFor } from "../sync/scopeRules.js";
 import { FORM_TYPE_RE, definitionKey } from "../forms/formRules.js";
 import { SERVER_TIME_FORMAT } from "../sync/serverTime.js";
+import { detectAfterWrites } from "../duplicates/duplicateDetection.js";
 
 const router = express.Router();
 
@@ -47,6 +50,7 @@ const router = express.Router();
 // SELECT *: password_hash is one join away and payloads are large.
 const RECORD_COLUMNS = `
   id,
+  short_code      AS shortCode,
   organization_id AS organizationId,
   created_by      AS createdBy,
   area_id         AS areaId,
@@ -79,6 +83,7 @@ function rejected(id, reason, message) {
 function toServerCopy(stored) {
   return {
     id: stored.id,
+    shortCode: stored.shortCode,
     createdBy: stored.createdBy,
     areaId: stored.areaId,
     updatedBy: stored.updatedBy,
@@ -203,8 +208,12 @@ async function fileConflict(conn, actor, stored, incoming) {
  *
  * Each record gets its OWN transaction rather than one around the batch, so a
  * conflict on record 3 cannot roll back the nine accepted rows around it.
+ *
+ * `shared` carries what the records of one push share: the install prefixes
+ * already looked up, and the writes this push committed, which duplicate
+ * detection reads once the device has its answer.
  */
-async function applyOne(conn, actor, incoming) {
+async function applyOne(conn, actor, incoming, shared) {
   await conn.beginTransaction();
   try {
     const [[stored]] = await conn.query(
@@ -273,8 +282,30 @@ async function applyOne(conn, actor, incoming) {
         // the real one, and a replay is an answer like any other.
         deletedAt: stored.deletedAt,
         areaId: stored.areaId,
+        shortCode: stored.shortCode,
         replayed: true,
       };
+    }
+
+    // The code is read from the insert and from nothing after it (see
+    // shortCodeVerdict in sync/pushRules.js). A record with no code is stored
+    // with none: an older build, still waiting for its update.
+    if (verdict.outcome === PUSH_OUTCOME.INSERT && incoming.shortCode !== null) {
+      const devicePrefix = await installPrefix(conn, shared, incoming.deviceId);
+      const [[holder]] = await conn.query(
+        "SELECT id FROM records WHERE organization_id = ? AND short_code = ?",
+        [actor.organizationId, incoming.shortCode]
+      );
+      const codeVerdict = shortCodeVerdict({
+        shortCode: incoming.shortCode,
+        devicePrefix,
+        holderId: holder?.id ?? null,
+        recordId: incoming.id,
+      });
+      if (codeVerdict) {
+        await conn.rollback();
+        return rejected(incoming.id, codeVerdict.reason, codeVerdict.message);
+      }
     }
 
     // One read of the server's clock, reused for every timestamp this write
@@ -297,12 +328,13 @@ async function applyOne(conn, actor, incoming) {
     if (verdict.outcome === PUSH_OUTCOME.INSERT) {
       await conn.query(
         `INSERT INTO records
-           (id, organization_id, created_by, area_id, updated_by, device_id,
-            form_type, form_version, payload, version, created_at, updated_at,
-            deleted_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSON), ?, ?, ?, ?)`,
+           (id, short_code, organization_id, created_by, area_id, updated_by,
+            device_id, form_type, form_version, payload, version, created_at,
+            updated_at, deleted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSON), ?, ?, ?, ?)`,
         [
           incoming.id,
+          incoming.shortCode,
           // Organisation and owner come from the verified token. A body may name
           // any user it likes; it is simply not read here.
           actor.organizationId,
@@ -346,6 +378,9 @@ async function applyOne(conn, actor, incoming) {
         // updated_by is the verified caller: whose change this version is. It is
         // what lets every device say who last changed a household's record, now
         // that it need not be the person who captured it.
+        //
+        // short_code is not here, on purpose: a code never changes after the
+        // insert, whatever a later push carries.
         `UPDATE records
             SET device_id = ?, updated_by = ?, form_type = ?, form_version = ?,
                 payload = CAST(? AS JSON), version = ?,
@@ -366,6 +401,21 @@ async function applyOne(conn, actor, incoming) {
     }
 
     await conn.commit();
+
+    // For duplicate detection, which runs after the whole batch is answered.
+    // Only what was committed, and only from the verdict this push already
+    // gave: nothing detection does can reach back into it.
+    shared.writes.push({
+      id: incoming.id,
+      organizationId: actor.organizationId,
+      areaId,
+      formType: incoming.formType,
+      formVersion: incoming.formVersion,
+      version: verdict.version,
+      deleted: incoming.deleted,
+      payload: incoming.payload,
+    });
+
     return {
       id: incoming.id,
       status: PUSH_STATUS.ACCEPTED,
@@ -384,6 +434,9 @@ async function applyOne(conn, actor, incoming) {
       // device last knew; the server set the real one just now, and the device
       // should not have to wait for a pull to learn it.
       areaId,
+      // The code the record is known by from now on: the one this insert
+      // carried, or for an update the one its insert set.
+      shortCode: stored ? stored.shortCode : incoming.shortCode,
     };
   } catch (error) {
     await conn.rollback();
@@ -411,8 +464,14 @@ async function loadDefinitions(conn, organizationId, batch) {
   if (formTypes.length === 0) return new Map();
 
   // mysql2 expands an array bound to IN (?) into a list of escaped values.
+  //
+  // The match fields ride along for duplicate detection after the push, so it
+  // needs no query of its own to know which answers are a name or a phone.
   const [rows] = await conn.query(
-    `SELECT form_type AS formType, version, status, fields
+    `SELECT form_type AS formType, version, status, fields,
+            match_name_field     AS matchNameField,
+            match_phone_field    AS matchPhoneField,
+            match_location_field AS matchLocationField
        FROM form_definitions
       WHERE organization_id = ? AND form_type IN (?)`,
     [organizationId, formTypes]
@@ -420,7 +479,20 @@ async function loadDefinitions(conn, organizationId, batch) {
   return new Map(rows.map((row) => [definitionKey(row.formType, row.version), row]));
 }
 
-async function pushOne(conn, actor, item, definitions) {
+/**
+ * The prefix registered to an install, or null. Looked up once per install per
+ * batch: a batch is one phone's, so nearly always one lookup.
+ */
+async function installPrefix(conn, shared, deviceId) {
+  const key = deviceId.toLowerCase();
+  if (!shared.prefixes.has(key)) {
+    const [[row]] = await conn.query("SELECT prefix FROM devices WHERE device_id = ?", [key]);
+    shared.prefixes.set(key, row?.prefix ?? null);
+  }
+  return shared.prefixes.get(key);
+}
+
+async function pushOne(conn, actor, item, definitions, shared) {
   const envelope = validateEnvelope(item, definitions);
   if (envelope.error) {
     // id may be absent or garbage here, which is why it is echoed as-is: the
@@ -430,14 +502,23 @@ async function pushOne(conn, actor, item, definitions) {
   }
 
   try {
-    return await applyOne(conn, actor, envelope.value);
+    return await applyOne(conn, actor, envelope.value, shared);
   } catch (error) {
+    if (isShortCodeDuplicate(error)) {
+      // Two inserts carrying one code raced past shortCodeVerdict, and the
+      // unique key kept the first. The same answer the check would have given.
+      return rejected(
+        envelope.value.id,
+        REJECT_REASON.SHORT_CODE_CONFLICT,
+        `Another record already has the code ${envelope.value.shortCode}. A new code will be given.`
+      );
+    }
     if (error.code === "ER_DUP_ENTRY") {
       // Two devices raced to insert the same id: SELECT ... FOR UPDATE found
       // nothing for both, then one INSERT lost. The second pass finds the row
       // the winner committed and takes the normal comparison ladder, which is
       // where that situation belongs.
-      return applyOne(conn, actor, envelope.value);
+      return applyOne(conn, actor, envelope.value, shared);
     }
 
     // A deadlock, a dropped connection, a bug. Not a verdict on the record, so
@@ -487,11 +568,24 @@ router.post(
       // The caller's organisation from the verified token: a record is only
       // ever checked against its own organisation's forms.
       const definitions = await loadDefinitions(conn, req.user.organizationId, batch);
+      const shared = { prefixes: new Map(), writes: [] };
       const results = [];
       for (const item of batch) {
-        results.push(await pushOne(conn, req.user, item, definitions));
+        results.push(await pushOne(conn, req.user, item, definitions, shared));
       }
       res.json({ results });
+
+      // DUPLICATE DETECTION NEVER CHANGES A PUSH VERDICT. It runs here, after
+      // the device has its answer, on rows already committed, so it can neither
+      // alter a result nor add to the time a worker waits for one. A failure is
+      // logged and forgotten: the next write to either record looks again.
+      if (shared.writes.length > 0) {
+        try {
+          await detectAfterWrites(conn, shared.writes, definitions);
+        } catch (error) {
+          console.error("[sync/push] duplicate detection failed", error);
+        }
+      }
     } finally {
       conn.release();
     }
@@ -515,6 +609,7 @@ router.post(
 // villages' rows, and each worker may be shown only their own.
 const PULL_COLUMNS = `
   r.id,
+  r.short_code   AS shortCode,
   r.created_by   AS createdBy,
   cu.full_name   AS createdByName,
   r.updated_by   AS updatedBy,
@@ -833,6 +928,7 @@ const RESOLUTION_COLUMNS = `
   rc.superseded_form_type    AS supersededFormType,
   rc.superseded_form_version AS supersededFormVersion,
   rc.superseded_payload      AS supersededPayload,
+  r.short_code   AS shortCode,
   r.created_by   AS createdBy,
   cu.full_name   AS createdByName,
   r.updated_by   AS updatedBy,
@@ -943,6 +1039,7 @@ function toResolutionView(row) {
     // same path a pull uses rather than a second, parallel one that can drift.
     record: {
       id: row.recordId,
+      shortCode: row.shortCode,
       createdBy: row.createdBy,
       createdByName: row.createdByName,
       updatedBy: row.updatedBy,

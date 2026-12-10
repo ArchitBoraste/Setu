@@ -41,6 +41,7 @@ const DEFINITIONS = [
 
 const RECORDS = [
   {
+    shortCode: "K7QM-00042",
     id: "0f1e2d3c-4b5a-4687-9a0b-1c2d3e4f5a6b",
     areaName: "वडगाव",
     formVersion: 1,
@@ -140,9 +141,19 @@ describe("xlsx export — the Records sheet", () => {
     assert.match(ref, /^A1:[A-Z]+4$/);
   });
 
+  test("the short code is the first column, a text cell, empty for a record without one", async () => {
+    const { workbook } = await writeWorkbook();
+    const sheet = workbook.getWorksheet("Records");
+    assert.equal(headerIndex(sheet, "Short code"), 1);
+    assert.equal(sheet.getRow(2).getCell(1).value, "K7QM-00042");
+    assert.equal(sheet.getRow(2).getCell(1).type, ExcelJS.ValueType.String);
+    assert.equal(sheet.getRow(3).getCell(1).value, null);
+  });
+
   test("columns have widths for what they hold", async () => {
     const { workbook } = await writeWorkbook();
     const sheet = workbook.getWorksheet("Records");
+    assert.equal(sheet.getColumn(headerIndex(sheet, "Short code")).width, 13);
     assert.equal(sheet.getColumn(headerIndex(sheet, "Record ID")).width, 38);
     assert.ok(sheet.getColumn(headerIndex(sheet, "Review remarks")).width >= 40);
   });

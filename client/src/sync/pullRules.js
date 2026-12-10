@@ -404,7 +404,10 @@ export function windowStart(cursor, servedScopeKey) {
 // Facts about a record only the server holds for certain, which do not change
 // what the record SAYS: its area (fixed at first insert) and the names shown
 // beside it.
-const SERVER_METADATA_FIELDS = ["areaId", "createdByName", "updatedByName"];
+// shortCode too: a record that existed before codes did is given one by the
+// server (migration 010) without changing version, and this is how a device
+// that already holds that version learns it.
+const SERVER_METADATA_FIELDS = ["areaId", "createdByName", "updatedByName", "shortCode"];
 
 /**
  * What to copy from a pulled row onto a synced local row the pull otherwise

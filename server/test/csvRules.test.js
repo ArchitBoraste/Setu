@@ -123,6 +123,7 @@ const V3 = {
 };
 
 const META = [
+  "Short code",
   "Record ID",
   "Area",
   "Form version",
@@ -164,7 +165,8 @@ describe("buildColumns", () => {
 
   test("Deleted at is a column only when deleted records are included", () => {
     const headers = buildColumns([V1], { includeDeleted: true }).map((c) => c.header);
-    assert.deepEqual(headers.slice(0, 10), [
+    assert.deepEqual(headers.slice(0, 11), [
+      "Short code",
       "Record ID",
       "Area",
       "Form version",
@@ -210,6 +212,7 @@ const cellsByHeader = (record, columns = COLUMNS) =>
   Object.fromEntries(flattenRecord(record, columns, KOLKATA).map((v, i) => [columns[i].header, v]));
 
 const BASE = {
+  shortCode: "K7QM-00042",
   id: "0b6f3c1e-8a3d-4c55-9d2e-7c1b2a3f4e5d",
   areaName: "Wadgaon",
   createdAtMs: Date.parse("2026-11-10T04:30:00.000Z"),
@@ -236,6 +239,7 @@ describe("flattenRecord", () => {
       },
     });
     assert.deepEqual(cells, {
+      "Short code": "K7QM-00042",
       "Record ID": BASE.id,
       Area: "Wadgaon",
       "Form version": 3,
@@ -312,7 +316,7 @@ describe("flattenRecord", () => {
     );
     assert.equal(
       row,
-      `${BASE.id},Wadgaon,1,2026-11-10T10:00:00.000+05:30,2026-11-16T18:42:07.123+05:30,` +
+      `K7QM-00042,${BASE.id},Wadgaon,1,2026-11-10T10:00:00.000+05:30,2026-11-16T18:42:07.123+05:30,` +
         `Field Worker A,Field Worker B,Pending review,,'=1+1\r\n`
     );
   });
@@ -397,5 +401,29 @@ describe("flattenRecord — review status and remarks", () => {
 describe("exportFilename", () => {
   test("setu-<formType>-<date>.csv", () => {
     assert.equal(exportFilename("household_survey", "2026-11-16"), "setu-household_survey-2026-11-16.csv");
+  });
+});
+
+describe("short code column", () => {
+  test("is the first column of every export", () => {
+    assert.equal(buildColumns([V1])[0].header, "Short code");
+    assert.equal(buildColumns([V1], { includeDeleted: true })[0].header, "Short code");
+  });
+
+  test("a code is written as it is: it starts with a letter, so the formula guard never fires", () => {
+    const columns = buildColumns([V1]);
+    const row = flattenRecord({ ...BASE, formVersion: 1, payload: {} }, columns, KOLKATA);
+    assert.equal(row[0], "K7QM-00042");
+    assert.equal(escapeCsvCell(row[0]), "K7QM-00042");
+    assert.equal(escapeCsvCell("ZZZZ-100000"), "ZZZZ-100000");
+  });
+
+  test("a record with no code (an older build's) is an empty cell, not a made-up one", () => {
+    const columns = buildColumns([V1]);
+    const row = flattenRecord({ ...BASE, shortCode: null, formVersion: 1, payload: {} }, columns, KOLKATA);
+    assert.equal(row[0], null);
+    const missing = { ...BASE, formVersion: 1, payload: {} };
+    delete missing.shortCode;
+    assert.equal(flattenRecord(missing, columns, KOLKATA)[0], null);
   });
 });

@@ -16,7 +16,7 @@ The React UI never talks to the network directly. It reads and writes IndexedDB 
 
 No code in `client/src` may assume the internet exists. If a feature breaks when the network drops, it is wrong.
 
-Three surfaces are the deliberate exception, online-only by design and saying so on screen: conflict resolution (`client/src/conflicts`, `/api/conflicts`), record review (`client/src/reviews/ReviewQueueScreen.jsx` and `reviewService.js`, `/api/reviews`, `/api/records/:id/review`) and admin (`client/src/admin`, `/api/admin`). All three are privileged decisions that two offline devices would make in an order nobody chose. None is on the path a field worker uses to capture or sync, and none may become one. A worker learns of a review through the sync feed (`/api/sync/reviews`), which only reads.
+Four surfaces are the deliberate exception, online-only by design and saying so on screen: conflict resolution (`client/src/conflicts`, `/api/conflicts`), record review (`client/src/reviews/ReviewQueueScreen.jsx` and `reviewService.js`, `/api/reviews`, `/api/records/:id/review`), duplicate decisions (`client/src/duplicates/DuplicateQueueScreen.jsx` and `duplicateService.js`, `/api/duplicates`) and admin (`client/src/admin`, `/api/admin`). All four are privileged decisions that two offline devices would make in an order nobody chose. None is on the path a field worker uses to capture or sync, and none may become one. A worker learns of a review through the sync feed (`/api/sync/reviews`), which only reads, and of a removed duplicate as an ordinary tombstone in their pull.
 
 Supervisor reporting is online-only too, for a gentler reason: the dashboard, its charts and the CSV and Excel exports (`client/src/dashboard`, `/api/dashboard`, `/api/dashboard/analytics`, `/api/export`) decide nothing and write nothing, and a count cached on a phone would look current when it is not. Supervisors and admins only, with `requireLiveRole`. Their times are ISO 8601 in `APP_TIMEZONE` (default Asia/Kolkata), not the sync API's DATETIME text, because nothing reads them back as a cursor and "today" for visits due is that zone's today.
 
@@ -38,6 +38,24 @@ Supervisor reporting is online-only too, for a gentler reason: the dashboard, it
 - **On a device, compare a review with `syncedVersion`, never `version`.** `version` is the phone's own write counter. Any unsent state (pending, rejected, conflict) means "Edited since review".
 - The device keeps **only the latest review per record** (Dexie `reviews`, keyed by `recordId`). `removeAccountFromDevice()` clears it with everything else.
 - The reviews feed uses the pull's window and scope key. A field worker gets reviews of records their pull covers; supervisors and admins get the whole organisation's (unlike resolutions), so their list never shows a false "Pending review".
+
+## Short record codes
+
+- A record's human name is `<prefix>-<counter>`, e.g. `K7QM-00042`: a 4-character Crockford base32 prefix (no I, L, O, U; first character a letter, so a spreadsheet never reads it as a date) and a per-install counter, zero-padded to 5 digits and allowed to grow past 99999. The rules are `server/devices/shortCodeRules.js`, mirrored by `client/src/records/shortCode.js` (parity test `client/test/shortCodeParity.test.js`).
+- **A prefix belongs to an install, never to a user.** `POST /api/devices/register` gives one per device id (table `devices`, migration 009), unique across all organisations, and answers the same prefix for the same install every time. It is called at every online sign-in and at sync start while the install has none. `ZZZZ` is reserved for records the server numbered (migration 010) and is never allocated.
+- **The counter increment and the record insert are one Dexie transaction** (`insertWithShortCode`). The counter only ever goes up, even when the prefix changes. Prefix, counter and the "codes owed" flag live in Dexie `meta` beside the device id, and `removeAccountFromDevice()` clears them together.
+- **Capture never waits for a prefix.** A record saved before the install has one is stored with `shortCode` null. Before every push, `ensureShortCodes()` numbers every unsent codeless record in creation order; if the install has no prefix and the server cannot be asked, the sync stops before anything is pushed.
+- **A code is written only by the push that inserts the record, and never changes afterwards.** An UPDATE never touches `short_code`, and an accepted or replayed push returns the server's code, which the device adopts. `UNIQUE(organization_id, short_code)`. A code that is taken or does not carry the install's registered prefix is answered REJECT `short_code_conflict`. That rejection is not final: the device re-registers, renumbers the row with its next number and pushes it again in the same sync (at most three rounds).
+- Codes appear in the worker's list (searchable, forgiving case, spaces, a missing dash and O/I/L typed for 0/1/1), the review, conflict and duplicate screens, and as the first column of the CSV and Excel exports.
+
+## Duplicate households
+
+- **Advisory only. Duplicate detection never changes a push verdict, and only a supervisor's decision writes to `records`.** Detection runs after the push response is sent, on the same connection, and swallows its own errors. Nothing a device does is refused for looking like a duplicate.
+- Admins mark a form version's name, phone and location fields (`form_definitions.match_*_field`, migration 011); publishing makes it a new version. **A record is matched only through its own form version's marked fields**, so records captured before fields were marked are never matched.
+- Normalisation and scoring are `server/duplicates/matchRules.js`, copied verbatim to `client/src/duplicates/matchRules.js` (parity test `client/test/matchRulesParity.test.js`). Names: NFC, lower case, punctuation and zero-width characters gone. Phones: last 10 digits, with Devanagari and other Indic and full-width digits read as ASCII. Locations: used only with accuracy ≤ 50 m. Same phone is a strong match; a name at least 90% similar (Jaro-Winkler) within 50 m is a medium one. Every threshold is in `MATCH_RULES`, and every match carries its reasons.
+- **On the device**, saving a NEW record that looks like one on the phone asks once: "Possible duplicate of K7QM-00042 (Sunita Patil, 30 m away)", with "Open existing" and "Save anyway". A failed check lets the save through.
+- **On the server**, `record_match_keys` holds each record's normalised keys (written with a version guard), and `duplicate_flags` holds one row per unordered pair (`UNIQUE(pair_low, pair_high)` on generated columns), so A-B and B-A are one flag. A dismissed pair is never flagged again.
+- The supervisor queue is `GET /api/duplicates?status=open|dismissed|resolved` (keyset paging on `(created_at, id)`). "Not duplicates" dismisses. "Remove" names the record to remove and both versions shown on screen. It locks both records `FOR UPDATE` in id order, then the flag, and answers 409 for either record already deleted, an open conflict on the record being removed, or a stale version on either side. It writes the tombstone through `server/sync/serverWrite.js`, the same write the conflict resolver uses (version + 1, `device_id` = the nil UUID, `updated_by` = the supervisor), and keeps the removed record's payload in the flag row.
 
 ## Charts, Excel and PDF reports
 
@@ -126,6 +144,22 @@ Reviews
 - A supervisor's phone holds the remarks of every review in the organisation, as their pull holds every household.
 - On the worker's list, the sync badge already reads "rejected" for a push the server refused (a sync state), and the review badge reads "Rejected" (a supervisor's decision). One record never shows both: a refused push counts as "Edited since review". The two words still mean different things.
 - Remarks go into the CSV export (escaped against formula injection) and live on every phone in scope. Nothing stops a reviewer from writing a household's personal details into them.
+
+Short codes
+- **Deploy order:** apply migrations 009, 010 and 011, start the new server, then ship the client. A new client against an old server cannot register, and every sync of an install without a prefix stops before pushing.
+- A record inserted by an older build (no `shortCode` on the wire) is stored with `short_code` NULL. Re-running migration 010 numbers it under `ZZZZ`. The migration is re-runnable and continues the `ZZZZ` counter.
+- Migration 010 does not move `updated_at`, so the change is invisible to the delta pull. The client's Dexie v10 upgrade sets a one-time `refetchAll:<userId>` flag: the next sync pulls the whole scope once, without the device-id exclusion, so codes reach rows the device already holds. This costs one full download per user per device.
+- `POST /api/devices/register` is not rate limited. A signed-in user can mint a prefix per invented device id. The space is 22 × 32³ ≈ 720,000 prefixes, and allocation gives up with 503 `prefix_unavailable` after 10 random draws, so mass registration could eventually starve it.
+- `npm run demo:reset` deletes `devices`. An install that still holds its old prefix gets a different one on its next sync, through `short_code_conflict` and re-registration. Codes already written on cards then name records that no longer exist.
+- `bench/lib/device.js` does not model registration or codes: it pushes `shortCode` null, as an old build would.
+
+Duplicates
+- No transliteration: "सुनीता पाटील" and "Sunita Patil" are strangers to the scorer.
+- Candidates come from the phone index and a lat/lng bounding box (at most 50 each). Two records with similar names but no locations are never compared, and there is no area + name index.
+- Records captured under a form version without marked fields are never matched, on the server or the phone. Marking fields in a later version does not reach them: an edit keeps a record on its own version, and nothing re-scores old records.
+- Detection runs after the response, so a crash between the commit and detection loses that record's flags until its next edit. A record removed as a duplicate leaves the worker's list at their next pull with no notice saying why.
+- The device's check sees only the records on that phone. Two workers on two phones can still capture the same household; the server flags the pair after both push.
+- The removed payload is kept in `duplicate_flags.removed_payload`. There is no restore button: undoing a removal means an admin copying it back by hand.
 
 ## Working style
 

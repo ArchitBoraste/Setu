@@ -482,7 +482,7 @@ function ConflictCard({ conflict, catalog, onResolve, busy, merging, onMerge, on
       <strong>{summarise(conflict.current.payload, definitions.current)}</strong>{" "}
       <span style={styles.muted}>
         {conflict.areaName ? `${conflict.areaName} · ` : ""}
-        record {short(conflict.recordId)} · {conflict.submitted.formType} · raised{" "}
+        record {conflict.shortCode ?? short(conflict.recordId)} · {conflict.submitted.formType} · raised{" "}
         {shortTime(conflict.createdAt)}
       </span>
 

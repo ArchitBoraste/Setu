@@ -6,6 +6,8 @@ import syncRoutes from "./routes/sync.js";
 import conflictRoutes from "./routes/conflicts.js";
 import adminRoutes from "./routes/admin.js";
 import formRoutes from "./routes/forms.js";
+import deviceRoutes from "./routes/devices.js";
+import duplicateRoutes from "./routes/duplicates.js";
 import dashboardRoutes from "./routes/dashboard.js";
 import exportRoutes from "./routes/export.js";
 import { recordReviewRoutes, reviewQueueRoutes } from "./routes/reviews.js";
@@ -78,6 +80,9 @@ app.use("/api/sync", syncRoutes);
 // The published forms a device captures with. Any signed-in user; read at
 // sign-in and at the start of every sync, then used offline.
 app.use("/api/forms", formRoutes);
+// An install's short-code prefix. Any signed-in user; called at online sign-in
+// and before a sync, never needed offline (see routes/devices.js).
+app.use("/api/devices", deviceRoutes);
 // Mounted apart from /api/sync on purpose: these are a supervisor reviewing a
 // decision, not a device moving data, and unlike everything under /api/sync they
 // are online-only by design (see sync/conflictRules.js).
@@ -95,6 +100,11 @@ app.use("/api/export", exportRoutes);
 // records. Workers learn of decisions through GET /api/sync/reviews.
 app.use("/api/records", recordReviewRoutes);
 app.use("/api/reviews", reviewQueueRoutes);
+// Possible duplicate households: the supervisor's queue, dismiss and remove.
+// Online-only, supervisors and admins, re-checked in the database per request.
+// Removing writes a tombstone the way a conflict resolution writes its
+// version; finding pairs happens after a push has answered (routes/sync.js).
+app.use("/api/duplicates", duplicateRoutes);
 
 // 404 handler — anything not matched above
 app.use((req, res) => {

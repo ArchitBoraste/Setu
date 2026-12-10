@@ -69,6 +69,7 @@ export const recordReviewRoutes = express.Router();
 // password_hash is one join away on both user joins.
 const RECORD_VIEW_SQL = `
   SELECT r.id,
+         r.short_code      AS shortCode,
          r.organization_id AS organizationId,
          r.form_type       AS formType,
          r.form_version    AS formVersion,
@@ -138,6 +139,7 @@ recordReviewRoutes.get(
     res.json({
       record: {
         id: record.id,
+        shortCode: record.shortCode ?? null,
         formType: record.formType,
         formVersion: record.formVersion,
         payload: record.payload,
@@ -304,6 +306,7 @@ export const reviewQueueRoutes = express.Router();
 // filtered: the supervisor should see that a record is waiting on them twice.
 const QUEUE_SQL = `
   SELECT r.id,
+         r.short_code      AS shortCode,
          ar.name           AS areaName,
          r.form_type       AS formType,
          r.form_version    AS formVersion,
@@ -357,6 +360,7 @@ function toQueueItem(row) {
   const last = reviewFrom(row, "lastReview");
   return {
     recordId: row.id,
+    shortCode: row.shortCode ?? null,
     areaName: row.areaName ?? null,
     formType: row.formType,
     formVersion: row.formVersion,

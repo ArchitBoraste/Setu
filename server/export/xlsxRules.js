@@ -108,6 +108,7 @@ export function columnWidth(column) {
   if (column.source === "meta") {
     base =
       {
+        shortCode: 13,
         id: 38,
         areaName: 18,
         formVersion: 9,

@@ -47,6 +47,9 @@ const DEFINITION_COLUMNS = `
   d.title,
   d.fields,
   d.follow_up_field AS followUpField,
+  d.match_name_field     AS matchNameField,
+  d.match_phone_field    AS matchPhoneField,
+  d.match_location_field AS matchLocationField,
   d.status,
   u.full_name AS createdByName,
   DATE_FORMAT(d.created_at, '${SERVER_TIME_FORMAT}') AS createdAt,
@@ -64,6 +67,11 @@ function toView(row) {
     title: row.title,
     fields: row.fields,
     followUpField: row.followUpField ?? null,
+    matchFields: {
+      name: row.matchNameField ?? null,
+      phone: row.matchPhoneField ?? null,
+      location: row.matchLocationField ?? null,
+    },
     status: row.status,
     // NULL for the version that was built into the app before.
     createdByName: row.createdByName ?? null,
@@ -198,9 +206,15 @@ router.post(
 
         // The follow-up date is copied with the fields: it is part of what the
         // latest version means, and a new version that silently dropped it
-        // would empty every worker's "Visits due" list on its first sync.
+        // would empty every worker's "Visits due" list on its first sync. The
+        // duplicate check fields likewise: dropping them would stop new
+        // records being matched without anyone choosing that.
         const [[source]] = await conn.query(
-          `SELECT title, follow_up_field AS followUpField FROM form_definitions
+          `SELECT title, follow_up_field AS followUpField,
+                  match_name_field     AS matchNameField,
+                  match_phone_field    AS matchPhoneField,
+                  match_location_field AS matchLocationField
+             FROM form_definitions
             WHERE organization_id = ? AND form_type = ? AND version = ?`,
           [organizationId, formType, latest.version]
         );
@@ -209,8 +223,9 @@ router.post(
         await conn.query(
           `INSERT INTO form_definitions
              (id, organization_id, form_type, version, title, fields, follow_up_field,
+              match_name_field, match_phone_field, match_location_field,
               status, created_by)
-           VALUES (?, ?, ?, ?, ?, CAST(? AS JSON), ?, 'draft', ?)`,
+           VALUES (?, ?, ?, ?, ?, CAST(? AS JSON), ?, ?, ?, ?, 'draft', ?)`,
           [
             id,
             organizationId,
@@ -219,6 +234,9 @@ router.post(
             source.title,
             JSON.stringify(latest.fields),
             source.followUpField ?? null,
+            source.matchNameField ?? null,
+            source.matchPhoneField ?? null,
+            source.matchLocationField ?? null,
             req.user.id,
           ]
         );
@@ -283,11 +301,21 @@ router.put(
         };
       }
 
+      const match = checked.value.matchFields;
       await conn.query(
         `UPDATE form_definitions
-            SET title = ?, fields = CAST(? AS JSON), follow_up_field = ?
+            SET title = ?, fields = CAST(? AS JSON), follow_up_field = ?,
+                match_name_field = ?, match_phone_field = ?, match_location_field = ?
           WHERE id = ? AND status = 'draft'`,
-        [checked.value.title, JSON.stringify(checked.value.fields), checked.value.followUpField, id]
+        [
+          checked.value.title,
+          JSON.stringify(checked.value.fields),
+          checked.value.followUpField,
+          match.name,
+          match.phone,
+          match.location,
+          id,
+        ]
       );
       return { status: 200, body: await readView(conn, organizationId, id) };
     });
@@ -347,7 +375,12 @@ router.post(
         const published = await lockPublished(conn, organizationId, peek.formType);
 
         const [[draft]] = await conn.query(
-          `SELECT title, fields, follow_up_field AS followUpField, status FROM form_definitions
+          `SELECT title, fields, follow_up_field AS followUpField,
+                  match_name_field     AS matchNameField,
+                  match_phone_field    AS matchPhoneField,
+                  match_location_field AS matchLocationField,
+                  status
+             FROM form_definitions
             WHERE id = ? AND organization_id = ?
               FOR UPDATE`,
           [id, organizationId]
@@ -356,7 +389,16 @@ router.post(
         if (draft.status !== "draft") return { rollback: true, status: 409, body: READ_ONLY };
 
         const plan = planPublish({
-          draft: { title: draft.title, fields: draft.fields, followUpField: draft.followUpField },
+          draft: {
+            title: draft.title,
+            fields: draft.fields,
+            followUpField: draft.followUpField,
+            matchFields: {
+              name: draft.matchNameField,
+              phone: draft.matchPhoneField,
+              location: draft.matchLocationField,
+            },
+          },
           published,
         });
         if (plan.error) {
@@ -373,13 +415,17 @@ router.post(
         await conn.query(
           `UPDATE form_definitions
               SET status = 'published', version = ?, title = ?, fields = CAST(? AS JSON),
-                  follow_up_field = ?, published_at = NOW(3)
+                  follow_up_field = ?, match_name_field = ?, match_phone_field = ?,
+                  match_location_field = ?, published_at = NOW(3)
             WHERE id = ? AND status = 'draft'`,
           [
             plan.value.version,
             plan.value.title,
             JSON.stringify(plan.value.fields),
             plan.value.followUpField,
+            plan.value.matchFields.name,
+            plan.value.matchFields.phone,
+            plan.value.matchFields.location,
             id,
           ]
         );

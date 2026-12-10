@@ -75,7 +75,14 @@ export function csvRow(cells) {
 
 // The record's own columns, before any field. `source: "meta"` columns are
 // read from the row by name; see flattenRecord.
+//
+// The short code first: it is what a supervisor reads off a household card or
+// hears over the phone, and what they will look for in the sheet. The UUID
+// stays beside it, the one name every record is sure to have. A code always
+// starts with a letter (shortCodeRules.js), so the guard below never touches
+// one and a spreadsheet never reads one as a date.
 const META_COLUMNS = [
+  { header: "Short code", name: "shortCode" },
   { header: "Record ID", name: "id" },
   { header: "Area", name: "areaName" },
   { header: "Form version", name: "formVersion" },
@@ -224,7 +231,7 @@ function fieldCell(column, payload) {
  * "Pending review" — and a deleted household is never in the queue, so that
  * would be a promise nobody keeps.
  *
- * @param {object} record  { id, areaName, formVersion, createdAtMs, updatedAtMs,
+ * @param {object} record  { shortCode, id, areaName, formVersion, createdAtMs, updatedAtMs,
  *                           deletedAtMs, createdByName, updatedByName,
  *                           reviewStatus, reviewRemarks, payload }
  */
@@ -232,6 +239,9 @@ export function flattenRecord(record, columns, { timeZone }) {
   const time = (ms) => (ms === null || ms === undefined ? null : isoInZone(ms, timeZone));
   const live = record.deletedAtMs === null || record.deletedAtMs === undefined;
   const meta = {
+    // Empty for a record an older build inserted, until migration 010 runs
+    // again.
+    shortCode: record.shortCode ?? null,
     id: record.id,
     // Empty for a record with no area, and for "not recorded" last editors
     // (records from before migration 004): an empty cell, not a made-up name.

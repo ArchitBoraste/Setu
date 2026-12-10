@@ -109,6 +109,10 @@ CREATE TABLE refresh_tokens (
 -- ============================================================
 CREATE TABLE records (
   id              CHAR(36)     NOT NULL,          -- client-generated UUID
+  -- K7QM-00042: the install's prefix and its own counter, made on the phone
+  -- and set by the push that inserts the row, never changed after. NULL for a
+  -- row an older build inserted. See migrations/009_short_codes.sql.
+  short_code      VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NULL,
   organization_id CHAR(36)     NOT NULL,
   created_by      CHAR(36)     NOT NULL,          -- the worker who captured it
   -- Set by the server at first insert from the capturing user's area, and
@@ -127,6 +131,9 @@ CREATE TABLE records (
   updated_at      DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   deleted_at      DATETIME(3)  NULL,
   PRIMARY KEY (id),
+  -- A code names one record in an organisation. A second insert with the same
+  -- code is refused as short_code_conflict.
+  UNIQUE KEY uq_records_org_short_code (organization_id, short_code),
   -- A supervisor's delta pull: everything in my org changed since my cursor.
   KEY idx_records_org_updated (organization_id, updated_at),
   -- A worker's own records with no area, the second half of a field worker's
@@ -241,6 +248,10 @@ CREATE TABLE record_conflicts (
 -- follow_up_field: the key of the one date field phones list as "Visits due",
 -- or NULL. See migrations/007_form_follow_up_field.sql.
 --
+-- match_*_field: the keys of the fields duplicate detection reads as the
+-- household's name, phone and location, or NULL. See
+-- migrations/011_duplicates.sql.
+--
 -- A fresh install gets household_survey version 1 from `npm run seed`
 -- (db/demoData.js); an existing database got it from migration 006.
 -- ============================================================
@@ -252,6 +263,9 @@ CREATE TABLE form_definitions (
   title           VARCHAR(200) NOT NULL,
   fields          JSON         NOT NULL,          -- [{ key, label, type, required, ... }]
   follow_up_field VARCHAR(64)  NULL,              -- a date field's key, or NULL
+  match_name_field     VARCHAR(64) NULL,          -- a text field's key, or NULL
+  match_phone_field    VARCHAR(64) NULL,          -- a text or number field's key, or NULL
+  match_location_field VARCHAR(64) NULL,          -- a location field's key, or NULL
   status          ENUM('draft','published') NOT NULL DEFAULT 'draft',
   created_by      CHAR(36)     NULL,
   created_at      DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
@@ -302,4 +316,101 @@ CREATE TABLE record_reviews (
     CHECK (decision = 'approved' OR remarks IS NOT NULL),
   CONSTRAINT chk_reviews_remarks_length
     CHECK (remarks IS NULL OR CHAR_LENGTH(remarks) BETWEEN 1 AND 500)
+) ENGINE=InnoDB;
+
+-- ============================================================
+-- Installs and their short-code prefixes: one row per device_id, written by
+-- POST /api/devices/register. A prefix belongs to one install, across every
+-- organisation; ZZZZ is reserved for codes the backfill gave records captured
+-- before codes existed. See migrations/009_short_codes.sql and
+-- server/devices/shortCodeRules.js.
+-- ============================================================
+CREATE TABLE devices (
+  device_id       CHAR(36)     NOT NULL,          -- the install's own UUID
+  prefix          CHAR(4) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  organization_id CHAR(36)     NOT NULL,          -- of whoever registered it first
+  registered_by   CHAR(36)     NOT NULL,
+  created_at      DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  last_seen_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (device_id),
+  UNIQUE KEY uq_devices_prefix (prefix),
+  KEY idx_devices_org (organization_id),
+  KEY idx_devices_registered_by (registered_by),
+  CONSTRAINT fk_devices_org FOREIGN KEY (organization_id)
+    REFERENCES organizations (id) ON DELETE RESTRICT,
+  CONSTRAINT fk_devices_registered_by FOREIGN KEY (registered_by)
+    REFERENCES users (id) ON DELETE RESTRICT,
+  -- The route only ever draws prefixes that pass both; these are the backstop.
+  -- ZZZZ is the backfill's (migration 010) and must never be an install's.
+  CONSTRAINT chk_devices_prefix_shape
+    CHECK (REGEXP_LIKE(prefix, '^[A-HJKMNP-TV-Z][0-9A-HJKMNP-TV-Z]{3}$', 'c')),
+  CONSTRAINT chk_devices_prefix_not_reserved
+    CHECK (prefix <> 'ZZZZ')
+) ENGINE=InnoDB;
+
+-- ============================================================
+-- Possible duplicate households. record_match_keys holds each record's
+-- normalised name, phone and location so candidates are found by index, never
+-- by reading payloads; duplicate_flags holds one row per pair for a supervisor
+-- to dismiss or resolve. Detection never changes a push verdict, and only a
+-- supervisor's decision writes to records. See migrations/011_duplicates.sql.
+-- ============================================================
+CREATE TABLE record_match_keys (
+  record_id       CHAR(36)     NOT NULL,
+  organization_id CHAR(36)     NOT NULL,
+  area_id         CHAR(36)     NULL,
+  record_version  INT          NOT NULL,          -- the version these keys were read from
+  live            TINYINT(1)   NOT NULL DEFAULT 1, -- 0 once the record is deleted
+  name_norm       VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL,
+  phone_norm      CHAR(10) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  lat             DOUBLE       NULL,
+  lng             DOUBLE       NULL,
+  updated_at      DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (record_id),
+  KEY idx_match_keys_org_phone (organization_id, phone_norm),
+  KEY idx_match_keys_org_lat_lng (organization_id, lat, lng),
+  CONSTRAINT fk_match_keys_record FOREIGN KEY (record_id)
+    REFERENCES records (id) ON DELETE RESTRICT,
+  CONSTRAINT fk_match_keys_org FOREIGN KEY (organization_id)
+    REFERENCES organizations (id) ON DELETE RESTRICT
+) ENGINE=InnoDB;
+
+CREATE TABLE duplicate_flags (
+  id                   CHAR(36)     NOT NULL,
+  organization_id      CHAR(36)     NOT NULL,
+  record_id            CHAR(36)     NOT NULL,     -- the record whose write found the pair
+  candidate_id         CHAR(36)     NOT NULL,     -- the record it looks like
+  pair_low             CHAR(36) GENERATED ALWAYS AS (LEAST(record_id, candidate_id)) STORED,
+  pair_high            CHAR(36) GENERATED ALWAYS AS (GREATEST(record_id, candidate_id)) STORED,
+  score                DECIMAL(4,3) NOT NULL,
+  reasons              JSON         NOT NULL,     -- ["same phone", "name 92% similar, 30 m apart"]
+  status               ENUM('open','dismissed','resolved') NOT NULL DEFAULT 'open',
+  created_at           DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  decided_by           CHAR(36)     NULL,
+  decided_at           DATETIME(3)  NULL,
+  removed_record_id    CHAR(36)     NULL,
+  removed_version      INT          NULL,         -- the version the supervisor removed
+  removed_form_type    VARCHAR(64)  NULL,
+  removed_form_version INT          NULL,
+  removed_payload      JSON         NULL,
+  PRIMARY KEY (id),
+  -- One flag per pair, whichever way round it was found.
+  UNIQUE KEY uq_duplicate_flags_pair (pair_low, pair_high),
+  -- The supervisor queue's keyset, and the dashboard's open count.
+  KEY idx_duplicate_flags_org_status (organization_id, status, created_at, id),
+  KEY idx_duplicate_flags_record (record_id),
+  KEY idx_duplicate_flags_candidate (candidate_id),
+  CONSTRAINT fk_duplicate_flags_record FOREIGN KEY (record_id)
+    REFERENCES records (id) ON DELETE RESTRICT,
+  CONSTRAINT fk_duplicate_flags_candidate FOREIGN KEY (candidate_id)
+    REFERENCES records (id) ON DELETE RESTRICT,
+  CONSTRAINT fk_duplicate_flags_org FOREIGN KEY (organization_id)
+    REFERENCES organizations (id) ON DELETE RESTRICT,
+  CONSTRAINT fk_duplicate_flags_decided_by FOREIGN KEY (decided_by)
+    REFERENCES users (id) ON DELETE RESTRICT,
+  CONSTRAINT chk_duplicate_flags_pair CHECK (record_id <> candidate_id),
+  CONSTRAINT chk_duplicate_flags_decided
+    CHECK ((status = 'open') = (decided_at IS NULL)),
+  CONSTRAINT chk_duplicate_flags_removed
+    CHECK ((status = 'resolved') = (removed_record_id IS NOT NULL))
 ) ENGINE=InnoDB;

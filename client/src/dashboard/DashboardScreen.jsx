@@ -99,7 +99,7 @@ function Tile({ value, label, note }) {
 }
 
 function Totals({ data }) {
-  const { totals, conflicts, windowDays } = data;
+  const { totals, conflicts, duplicates, windowDays } = data;
   const oldest = formatAge(conflicts.oldestOpenAgeSeconds);
   return (
     <div style={styles.tiles}>
@@ -111,6 +111,9 @@ function Totals({ data }) {
         label="Open conflicts"
         note={oldest ? `oldest waiting ${oldest}` : null}
       />
+      {/* Pairs waiting under Possible duplicates: the same count as that
+          list's Open tab. Absent from a server older than duplicate checks. */}
+      {duplicates && <Tile value={duplicates.open} label="Possible duplicates" />}
       <Tile value={totals.visits.overdue} label="Visits overdue" />
       <Tile value={totals.visits.today} label="Visits due today" />
       {/* Of the live records, by the review of their CURRENT version: a record

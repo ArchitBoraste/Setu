@@ -13,13 +13,16 @@ import {
 import { describe, styles } from "./adminUi.js";
 import {
   FIELD_TYPE_LABELS,
+  MATCH_ROLES,
   fileServerErrors,
+  matchRolesFor,
   moveField,
   newEditorField,
   publishedKeyTypes,
   removeField,
   replaceField,
   setFollowUp,
+  setMatchField,
   suggestKey,
   toDefinitionBody,
   toEditor,
@@ -61,11 +64,18 @@ const local = {
 
 const NO_ERRORS = { form: [], byUid: {} };
 
+// Which duplicate check role a published field plays, if any.
+function matchRoleOf(definition, key) {
+  const fields = definition.matchFields ?? {};
+  return Object.keys(MATCH_ROLES).find((role) => fields[role] === key) ?? null;
+}
+
 /** A field's rules in a few words, for the read-only list of a version. */
-function describeRules(field, isFollowUp) {
+function describeRules(field, isFollowUp, matchRole = null) {
   const parts = [FIELD_TYPE_LABELS[field.type] ?? field.type];
   if (field.required) parts.push("required");
   if (isFollowUp) parts.push("follow-up date (Visits due)");
+  if (matchRole) parts.push(`${MATCH_ROLES[matchRole].label.toLowerCase()} (duplicate check)`);
   if (field.type === "number") {
     if (field.integer) parts.push("whole number");
     if (field.min !== undefined && field.max !== undefined) parts.push(`${field.min} to ${field.max}`);
@@ -87,7 +97,12 @@ function VersionFields({ definition }) {
         <li key={field.key}>
           {field.label} <span style={local.code}>({field.key})</span>{" "}
           <span style={styles.muted}>
-            — {describeRules(field, field.key === definition.followUpField)}
+            —{" "}
+            {describeRules(
+              field,
+              field.key === definition.followUpField,
+              matchRoleOf(definition, field.key)
+            )}
           </span>
         </li>
       ))}
@@ -103,8 +118,10 @@ function FieldCard({
   problems,
   busy,
   isFollowUp,
+  matchRole,
   onChange,
   onFollowUp,
+  onMatch,
   onMove,
   onRemove,
 }) {
@@ -253,6 +270,21 @@ function FieldCard({
         </p>
       )}
 
+      {/* One card per role and one role per card; ticking another card moves
+          the role (setMatchField). Advisory: a match only ever asks. */}
+      {matchRolesFor(field.type).map((role) => (
+        <div key={role} style={{ ...local.inline, marginTop: "0.5rem" }}>
+          <label>
+            <input
+              type="checkbox"
+              checked={matchRole === role}
+              onChange={(event) => onMatch(role, event.target.checked)}
+            />{" "}
+            {MATCH_ROLES[role].label} — used to spot a household registered twice
+          </label>
+        </div>
+      ))}
+
       {field.type === "text" && (
         <div style={{ ...local.inline, marginTop: "0.5rem" }}>
           <label>
@@ -382,8 +414,12 @@ function DraftEditor({
             problems={errors.byUid[field.uid]}
             busy={busy}
             isFollowUp={editor.followUpUid === field.uid}
+            matchRole={
+              Object.keys(MATCH_ROLES).find((role) => editor.matchUids?.[role] === field.uid) ?? null
+            }
             onChange={(next) => onChange(replaceField(editor, next))}
             onFollowUp={(chosen) => onChange(setFollowUp(editor, field.uid, chosen))}
+            onMatch={(role, chosen) => onChange(setMatchField(editor, role, field.uid, chosen))}
             onMove={(delta) => setFields(moveField(editor.fields, index, delta))}
             onRemove={() => onChange(removeField(editor, field.uid))}
           />

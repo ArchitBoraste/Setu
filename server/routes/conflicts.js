@@ -10,6 +10,8 @@ import {
   planResolution,
 } from "../sync/conflictRules.js";
 import { SERVER_TIME_FORMAT } from "../sync/serverTime.js";
+import { writeServerVersion } from "../sync/serverWrite.js";
+import { detectAfterWrites } from "../duplicates/duplicateDetection.js";
 
 const router = express.Router();
 
@@ -49,6 +51,7 @@ const SERVER_TIME_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{6}$/;
 const CONFLICT_COLUMNS = `
   rc.id,
   rc.record_id       AS recordId,
+  r.short_code       AS shortCode,
   rc.status,
   rc.resolution,
   rc.base_version    AS baseVersion,
@@ -119,6 +122,9 @@ function toConflictView(row) {
   return {
     id: row.id,
     recordId: row.recordId,
+    // What workers call the household. Null for a record an older build
+    // inserted, until migration 010 is run again.
+    shortCode: row.shortCode,
     // The village the household belongs to. Null for a record with no area.
     areaName: row.areaName,
     status: row.status,
@@ -313,8 +319,9 @@ router.post(
           // they are what gets kept in superseded_* — the snapshot has to be the
           // exact content this transaction overwrites, not a copy read before
           // someone else's push could land in between.
-          `SELECT id, organization_id AS organizationId, form_type AS formType,
-                  form_version AS formVersion, payload, version,
+          `SELECT id, organization_id AS organizationId, area_id AS areaId,
+                  form_type AS formType, form_version AS formVersion, payload,
+                  version,
                   DATE_FORMAT(deleted_at, '${SERVER_TIME_FORMAT}') AS deletedAt
              FROM records WHERE id = ? FOR UPDATE`,
           [peek.recordId]
@@ -389,58 +396,25 @@ router.post(
         );
 
         const write = plan.value.write;
+        // Written by the rules every server-made version follows; see
+        // sync/serverWrite.js. deleted_at comes from write.existence — see the
+        // closing note in conflictRules.js. DELETE keeps an existing
+        // tombstone's first-raised time (the push route's rule); RESTORE clears
+        // it; KEEP writes back the value read under this same lock, unchanged.
+        const deletedAtWritten = write
+          ? deletedAtAfter(write.existence, record.deletedAt, serverNow)
+          : record.deletedAt;
         if (write) {
-          await conn.query(
-            // The same write rules the push route follows, not a privileged
-            // shortcut past them:
-            //
-            //   version + 1   a resolution is a write to the row like any other,
-            //                 and a device that does not see the version move
-            //                 has no way to know its base is stale.
-            //
-            //   updated_at    set EXPLICITLY, never left to the column's ON
-            //                 UPDATE clause. MySQL does not fire that clause when
-            //                 an UPDATE writes values identical to the ones
-            //                 stored, and a merge that happens to reproduce the
-            //                 stored payload is exactly such a write — it would
-            //                 keep its old updated_at, fall outside every later
-            //                 delta window, and never reach another device again.
-            //                 This is the "first write that keeps its content"
-            //                 the push route's comment warned was coming.
-            //
-            //   device_id     the reserved id. See RESOLVED_DEVICE_ID in
-            //                 pushRules.js: it is what stops a device that never
-            //                 saw this decision from pushing a stale base, being
-            //                 read as its own echo, and overwriting a
-            //                 supervisor's judgement with nothing raised.
-            //
-            //   deleted_at    from write.existence — see the closing note in
-            //                 conflictRules.js. DELETE keeps an existing
-            //                 tombstone's first-raised time (the push route's
-            //                 rule); RESTORE clears it; KEEP writes back the value
-            //                 read under this same lock, unchanged.
-            //
-            //   updated_by    the resolver, from the verified token. The new
-            //                 version is their decision, and every device's list
-            //                 says so — rather than naming whichever worker's
-            //                 push happened to land last.
-            `UPDATE records
-                SET form_type = ?, form_version = ?, payload = CAST(? AS JSON),
-                    version = ?, device_id = ?, updated_by = ?, updated_at = ?,
-                    deleted_at = ?
-              WHERE id = ?`,
-            [
-              write.formType,
-              write.formVersion,
-              write.payloadText,
-              write.version,
-              RESOLVED_DEVICE_ID,
-              req.user.id,
-              serverNow,
-              deletedAtAfter(write.existence, record.deletedAt, serverNow),
-              record.id,
-            ]
-          );
+          await writeServerVersion(conn, {
+            recordId: record.id,
+            formType: write.formType,
+            formVersion: write.formVersion,
+            payloadText: write.payloadText,
+            version: write.version,
+            actorId: req.user.id,
+            serverNow,
+            deletedAt: deletedAtWritten,
+          });
         }
 
         // What the decision replaced. Null for kept_server, which wrote
@@ -509,6 +483,26 @@ router.post(
             write?.existence === EXISTENCE.RESTORE && record.deletedAt !== null,
           previousVersionKept: superseded !== null,
         });
+
+        // The new version may now look like another household, or no longer
+        // look like one. After the answer, on what was committed, and never
+        // able to fail the resolution: see duplicates/duplicateDetection.js.
+        if (write) {
+          await detectAfterWrites(conn, [
+            {
+              id: record.id,
+              organizationId: record.organizationId,
+              areaId: record.areaId,
+              formType: write.formType,
+              formVersion: write.formVersion,
+              version: write.version,
+              deleted: deletedAtWritten !== null,
+              payload: JSON.parse(write.payloadText),
+            },
+          ]).catch((error) => {
+            console.error(`[conflicts] duplicate detection for ${record.id} failed`, error);
+          });
+        }
       } catch (error) {
         await conn.rollback();
         throw error;

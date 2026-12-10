@@ -3,9 +3,10 @@ import { seedDemoData } from "./demoData.js";
 
 // `npm run demo:reset`: back to a clean demo between rehearsals.
 //
-// Deletes every collected record, every conflict, every review and every
-// refresh token — in every organisation in this database, not only the demo
-// one — and then runs
+// Deletes every collected record, every conflict, every review, every
+// duplicate flag and match key, every registered install (and with it its
+// short-code prefix) and every refresh token — in every organisation in this
+// database, not only the demo one — and then runs
 // the seed. Users, organisations, areas and form definitions are kept (the seed
 // makes sure the demo ones are right, and that household_survey version 1 is
 // published).
@@ -33,7 +34,15 @@ async function main() {
     // feed about a record id that no longer exists anywhere.
     const [conflicts] = await conn.query(`DELETE FROM record_conflicts`);
     const [reviews] = await conn.query(`DELETE FROM record_reviews`);
+    // Flags and match keys reference records with RESTRICT foreign keys too.
+    const [flags] = await conn.query(`DELETE FROM duplicate_flags`);
+    await conn.query(`DELETE FROM record_match_keys`);
     const [records] = await conn.query(`DELETE FROM records`);
+    // Every browser used in the demo is reset afterwards, so every install id
+    // is new and every prefix can go. A browser that was not reset registers
+    // again at its next sign-in, is given a new prefix and renumbers anything
+    // it has not sent.
+    const [devices] = await conn.query(`DELETE FROM devices`);
     // Every device has to sign in again after a reset. Old sessions would
     // otherwise keep syncing phones whose copies no longer exist here.
     const [tokens] = await conn.query(`DELETE FROM refresh_tokens`);
@@ -44,6 +53,7 @@ async function main() {
     console.log(
       `Wiped database "${process.env.DB_NAME}": ${records.affectedRows} records, ` +
         `${conflicts.affectedRows} conflicts, ${reviews.affectedRows} reviews, ` +
+        `${flags.affectedRows} duplicate flags, ${devices.affectedRows} devices, ` +
         `${tokens.affectedRows} refresh tokens.`
     );
     for (const line of lines) console.log(line);

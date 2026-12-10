@@ -9,6 +9,16 @@ import { db } from "../db/index.js";
 // a newly published version without waiting for its own next read.
 export const FORMS_UPDATED_EVENT = "setu:forms-updated";
 
+// { name, phone, location }, each a field key or null.
+function storedMatchFields(matchFields) {
+  const key = (value) => (typeof value === "string" ? value : null);
+  return {
+    name: key(matchFields?.name),
+    phone: key(matchFields?.phone),
+    location: key(matchFields?.location),
+  };
+}
+
 /** Every published definition this device holds for one organisation. */
 export async function loadCatalog(organizationId) {
   if (!organizationId) return [];
@@ -39,6 +49,10 @@ export async function replaceCatalog(organizationId, forms) {
     // Not indexed, so no new Dexie version: a row stored before this existed
     // simply has no follow-up date until the next refresh replaces it.
     followUpField: typeof form.followUpField === "string" ? form.followUpField : null,
+    // Which fields the duplicate check reads (duplicates/matchRules.js). The
+    // same: not indexed, and a row from before it was sent has none, so its
+    // records are simply not matched until the next refresh.
+    matchFields: storedMatchFields(form.matchFields),
     publishedAt: form.publishedAt ?? null,
   }));
 

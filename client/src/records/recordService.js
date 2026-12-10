@@ -4,6 +4,7 @@ import { getCachedUser } from "../auth/authService.js";
 import { getDeviceId, newUuid } from "../lib/device.js";
 import { toServerTimeString } from "../lib/time.js";
 import { SYNC_STATE } from "./syncState.js";
+import { dexieRecordStore, insertWithShortCode } from "./shortCodeStore.js";
 import {
   EDIT_BLOCK,
   canSeeRecord,
@@ -219,8 +220,13 @@ export async function createRecord({ formType, formVersion = 1, payload }) {
     syncState: SYNC_STATE.PENDING,
   };
 
-  await db.records.add(row);
-  return row;
+  // The short code (K7QM-00042) is taken from this install's counter in the
+  // SAME transaction that saves the row, so a number is never spent twice and
+  // never handed to a record that was not saved. Offline is the normal case
+  // and needs nothing: the prefix was fetched once, the counter is local. An
+  // install with no prefix yet saves the record with shortCode null; it is
+  // numbered, in capture order, before it is first pushed.
+  return insertWithShortCode(dexieRecordStore(), row);
 }
 
 export function updateRecord(id, payload) {

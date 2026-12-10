@@ -14,7 +14,9 @@
 //
 // And the draft's follow-up date is held as the uid of its card
 // (`followUpUid`), not as a key, so it stays on the right question while that
-// question's key is still being typed. It becomes a key only when sent.
+// question's key is still being typed. It becomes a key only when sent. The
+// duplicate check fields the same way: `matchUids` is { name, phone,
+// location }, each a card's uid or null.
 //
 // The server is the judge of every rule. Nothing here validates beyond what is
 // needed to draw the card.
@@ -76,42 +78,93 @@ export function newEditorField(uid = mintUid()) {
   return toEditorField({ type: "text", required: false }, new Map(), uid);
 }
 
+// Which card types may be each duplicate check role. The same table as
+// MATCH_ROLE_TYPES in server/forms/formRules.js, which is the judge.
+export const MATCH_ROLES = Object.freeze({
+  name: Object.freeze({ label: "Household name", types: Object.freeze(["text"]) }),
+  phone: Object.freeze({ label: "Household phone", types: Object.freeze(["text", "number"]) }),
+  location: Object.freeze({ label: "Household location", types: Object.freeze(["location"]) }),
+});
+
+const NO_MATCH = Object.freeze({ name: null, phone: null, location: null });
+
+/** The roles a card of this type may be ticked for, in a fixed order. */
+export function matchRolesFor(type) {
+  return Object.keys(MATCH_ROLES).filter((role) => MATCH_ROLES[role].types.includes(type));
+}
+
 /** A draft as the builder edits it. */
 export function toEditor(draft, keyTypes) {
   const fields = draft.fields.map((field) => toEditorField(field, keyTypes));
-  const followUp = draft.followUpField
-    ? fields.find((field) => field.key === draft.followUpField)
-    : null;
+  const uidOf = (key) => (key ? (fields.find((field) => field.key === key)?.uid ?? null) : null);
   return {
     id: draft.id,
     formType: draft.formType,
     version: draft.version,
     title: draft.title,
     fields,
-    followUpUid: followUp?.uid ?? null,
+    followUpUid: uidOf(draft.followUpField),
+    matchUids: {
+      name: uidOf(draft.matchFields?.name),
+      phone: uidOf(draft.matchFields?.phone),
+      location: uidOf(draft.matchFields?.location),
+    },
   };
+}
+
+// The roles a card keeps after a change: none it no longer qualifies for.
+function keepMatchRoles(matchUids, uid, type) {
+  const next = { ...NO_MATCH, ...matchUids };
+  for (const role of Object.keys(MATCH_ROLES)) {
+    if (next[role] === uid && (type === null || !MATCH_ROLES[role].types.includes(type))) {
+      next[role] = null;
+    }
+  }
+  return next;
 }
 
 /**
  * The editor with one card replaced. A card that stops being a date stops
  * being the follow-up date: the choice is drawn only on date cards, so keeping
- * it would leave the admin a refusal at Save with no box left to untick.
+ * it would leave the admin a refusal at Save with no box left to untick. A
+ * duplicate check role the new type cannot play goes the same way.
  */
 export function replaceField(editor, next) {
   return {
     ...editor,
     fields: editor.fields.map((field) => (field.uid === next.uid ? next : field)),
     followUpUid: editor.followUpUid === next.uid && next.type !== "date" ? null : editor.followUpUid,
+    matchUids: keepMatchRoles(editor.matchUids, next.uid, next.type),
   };
 }
 
-/** The editor without one card, and without the follow-up date if that was it. */
+/** The editor without one card, and without any choice that card was. */
 export function removeField(editor, uid) {
   return {
     ...editor,
     fields: editor.fields.filter((field) => field.uid !== uid),
     followUpUid: editor.followUpUid === uid ? null : editor.followUpUid,
+    matchUids: keepMatchRoles(editor.matchUids, uid, null),
   };
+}
+
+/**
+ * Ticking one card for a duplicate check role. One card per role, so ticking
+ * a second card moves the role to it; and one role per card, so a card that
+ * becomes the phone stops being the name. Unticking clears the role.
+ */
+export function setMatchField(editor, role, uid, chosen) {
+  if (!Object.hasOwn(MATCH_ROLES, role)) return editor;
+  const current = { ...NO_MATCH, ...editor.matchUids };
+  if (!chosen) {
+    return current[role] === uid ? { ...editor, matchUids: { ...current, [role]: null } } : editor;
+  }
+  const next = { ...current };
+  for (const other of Object.keys(MATCH_ROLES)) {
+    if (next[other] === uid) next[other] = null;
+  }
+  next[role] = uid;
+  return { ...editor, matchUids: next };
 }
 
 /**
@@ -180,13 +233,20 @@ export function toDefinitionField(field) {
  * stands now; the server checks that it is still a date of this draft.
  */
 export function toDefinitionBody(editor) {
-  const followUp = editor.followUpUid
-    ? editor.fields.find((field) => field.uid === editor.followUpUid)
-    : null;
+  const keyOf = (uid) => {
+    const field = uid ? editor.fields.find((candidate) => candidate.uid === uid) : null;
+    return field ? field.key.trim() : null;
+  };
+  const match = { ...NO_MATCH, ...editor.matchUids };
   return {
     title: editor.title,
     fields: editor.fields.map(toDefinitionField),
-    followUpField: followUp ? followUp.key.trim() : null,
+    followUpField: keyOf(editor.followUpUid),
+    matchFields: {
+      name: keyOf(match.name),
+      phone: keyOf(match.phone),
+      location: keyOf(match.location),
+    },
   };
 }
 

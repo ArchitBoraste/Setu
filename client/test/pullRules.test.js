@@ -485,6 +485,16 @@ describe("pulledMetadataPatch", () => {
     assert.equal(pulledMetadataPatch(local, remoteRow({ updatedByName: null })), null);
   });
 
+  // The v10 one-time full pull exists for this: codes the server gave old
+  // records (migration 010) arrive on rows the device already holds.
+  test("fills in a short code the server gave a record this device holds", () => {
+    const local = localRow({ shortCode: null });
+    assert.deepEqual(pulledMetadataPatch(local, remoteRow({ shortCode: "ZZZZ-00042" })), {
+      shortCode: "ZZZZ-00042",
+    });
+    assert.equal(pulledMetadataPatch(localRow({ shortCode: "K7QM-00001" }), remoteRow({ shortCode: null })), null);
+  });
+
   test("never touches what the record says or how it syncs", () => {
     const patch = pulledMetadataPatch(
       localRow(),

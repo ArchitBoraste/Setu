@@ -6,6 +6,7 @@ import { asyncHandler } from "../utils/asyncHandler.js";
 import { SERVER_TIME_FORMAT } from "../sync/serverTime.js";
 import { calendarDateIn, epochMsFromUnixSeconds, isoInZone } from "../utils/zonedTime.js";
 import { CURRENT_REVIEW_JOIN, REVIEW_STATUS_SQL } from "../reviews/reviewSql.js";
+import { OPEN_PAIR_LIVE_SQL, PAIR_RECORDS_JOIN } from "../duplicates/duplicateSql.js";
 import {
   ACTIVITY_WINDOW_DAYS,
   ageSeconds,
@@ -137,6 +138,17 @@ router.get(
           [organizationId]
         );
 
+        // Possible duplicates waiting for a supervisor: exactly the pairs the
+        // queue's open tab lists (duplicates/duplicateSql.js), so the tile and
+        // the list never disagree.
+        const [[duplicateCount]] = await conn.query(
+          `SELECT COUNT(*) AS open
+             FROM duplicate_flags f
+             ${PAIR_RECORDS_JOIN}
+            WHERE f.organization_id = ? AND ${OPEN_PAIR_LIVE_SQL}`,
+          [organizationId]
+        );
+
         // Every published version, read once: the follow-up fields come from
         // here, and so do the titles for form usage and the export's choices.
         const definitions = await readPublishedDefinitions(conn, organizationId);
@@ -223,6 +235,9 @@ router.get(
             visits: totals.visits,
             // { pending, approved, rejected }, over live records.
             reviews: totals.reviews,
+          },
+          duplicates: {
+            open: toCount(duplicateCount.open),
           },
           conflicts: {
             open: totals.openConflicts,

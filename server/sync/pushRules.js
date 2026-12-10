@@ -13,6 +13,7 @@ import {
   definitionKey,
   validatePayload,
 } from "../forms/formRules.js";
+import { parseShortCode } from "../devices/shortCodeRules.js";
 
 // ---------------------------------------------------------------------------
 // Limits
@@ -82,9 +83,14 @@ export const REJECT_REASON = {
   UNKNOWN_RECORD: "unknown_record",
   VERSION_AHEAD: "version_ahead",
   FORBIDDEN: "forbidden",
+  // The record's short code is already another record's in this organisation,
+  // or carries a prefix that is not this install's. Not the worker's mistake
+  // and not final: the phone takes its next number and pushes again on its
+  // own. See shortCodeVerdict below.
+  SHORT_CODE_CONFLICT: "short_code_conflict",
 };
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Stable JSON: object keys sorted, at every depth.
@@ -182,6 +188,15 @@ export function validateEnvelope(item, definitions) {
   if (typeof item.deleted !== "boolean") {
     return fail("deleted must be a boolean");
   }
+  // Absent or null: a build from before short codes, or a record captured
+  // before the install had its prefix (the phone numbers those before it
+  // pushes, so a current build only sends null if registering failed). Either
+  // way the record is stored without a code. Anything else must be a code in
+  // its one canonical spelling; whether it is this install's to use is decided
+  // against the database, by shortCodeVerdict.
+  if (item.shortCode !== null && item.shortCode !== undefined && !parseShortCode(item.shortCode)) {
+    return fail("shortCode must be null or a code like K7QM-00042");
+  }
 
   // Checked after the shape, so the lookup only ever sees a well-formed pair.
   const form = `form ${item.formType} version ${item.formVersion}`;
@@ -204,6 +219,7 @@ export function validateEnvelope(item, definitions) {
       formVersion: item.formVersion,
       baseVersion: item.baseVersion ?? null,
       deleted: item.deleted,
+      shortCode: item.shortCode ?? null,
       payload: payload.value.payload,
       payloadText: payload.value.payloadText,
     },
@@ -360,4 +376,70 @@ export function classifyPush(baseVersion, stored, incoming) {
   }
 
   return { outcome: PUSH_OUTCOME.CONFLICT, version: stored.version };
+}
+
+// ---------------------------------------------------------------------------
+// Short codes on insert
+//
+// A code is read ONLY from the push that inserts the record. Every later push
+// may carry it too (the phone sends what it holds), and it is ignored: a
+// household's code is written on a card, and a code that could change would
+// make the card point at nothing. So this is asked only when classifyPush has
+// already said INSERT.
+//
+// The phone made the code offline from its install's prefix and its own
+// counter. Two things can still be wrong with it, and both are answered with
+// the same REJECT, because the phone's remedy is the same: ask the server for
+// its prefix again, renumber its unsent records from its counter, push again.
+//
+//   another record already holds it   two installs sharing a device_id — a
+//                                     copied browser profile, a restored
+//                                     backup — or a forged push. The record
+//                                     that got there first keeps the code.
+//   its prefix is not the install's   the install's registration was lost
+//                                     (the devices table was reset), or the
+//                                     code was never this install's to use.
+//                                     Accepting it would let one install spend
+//                                     another's codes.
+//
+// The unique key on records (organization_id, short_code) is the backstop for
+// two inserts racing past the check; the route answers its ER_DUP_ENTRY with
+// the same REJECT (isShortCodeDuplicate).
+// ---------------------------------------------------------------------------
+
+/**
+ * @param {object} input
+ * @param {string|null} input.shortCode     the code the insert carries
+ * @param {string|null} input.devicePrefix  the prefix registered to the pushing
+ *                                          install, null if it has none
+ * @param {string|null} input.holderId      the record already holding this code
+ *                                          in the organisation, if any
+ * @param {string} input.recordId           the record being inserted
+ * @returns {null | { outcome, reason, message }}  null: insert as it is
+ */
+export function shortCodeVerdict({ shortCode, devicePrefix, holderId, recordId }) {
+  if (shortCode === null || shortCode === undefined) return null;
+
+  const reject = (message) => ({
+    outcome: PUSH_OUTCOME.REJECT,
+    reason: REJECT_REASON.SHORT_CODE_CONFLICT,
+    message,
+  });
+
+  const parsed = parseShortCode(shortCode);
+  if (!parsed || parsed.prefix !== devicePrefix) {
+    return reject(`The code ${shortCode} is not this device's to use. A new code will be given.`);
+  }
+  if (holderId !== null && holderId !== undefined && holderId !== recordId) {
+    return reject(`Another record already has the code ${shortCode}. A new code will be given.`);
+  }
+  return null;
+}
+
+/** An ER_DUP_ENTRY raised by the short-code key rather than the primary key. */
+export function isShortCodeDuplicate(error) {
+  return (
+    error?.code === "ER_DUP_ENTRY" &&
+    /uq_records_org_short_code/.test(String(error.sqlMessage ?? error.message ?? ""))
+  );
 }

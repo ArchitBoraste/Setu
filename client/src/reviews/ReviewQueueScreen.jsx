@@ -91,6 +91,9 @@ const styles = {
 // UUIDs are unreadable at full length and a supervisor only ever needs to tell
 // two of them apart, never to retype one.
 const short = (id) => (typeof id === "string" ? id.slice(0, 8) : "—");
+// What the record is called: its short code, the name a worker uses for it,
+// or the start of its id for a record an older build sent without one.
+const recordName = (shortCode, id) => shortCode ?? short(id);
 
 function describe(error) {
   if (error instanceof NotAuthenticatedError) {
@@ -153,7 +156,7 @@ function QueueCard({ item, catalog, onOpen }) {
     <li style={styles.card}>
       <strong>{summarise(item.payload, definition)}</strong>{" "}
       <span style={styles.muted}>
-        {item.areaName ?? "no area"} · record {short(item.recordId)} · version {item.version}
+        {item.areaName ?? "no area"} · record {recordName(item.shortCode, item.recordId)} · version {item.version}
       </span>
       <div style={styles.muted}>
         Captured by {item.createdByName} · last change by {item.updatedByName ?? "not recorded"},{" "}
@@ -315,7 +318,7 @@ function RecordReview({ recordId, catalog, onClose }) {
 
       <h3 style={{ marginBottom: 0 }}>{summarise(record.payload, definition)}</h3>
       <p style={styles.muted}>
-        {record.areaName ?? "no area"} · record {short(record.id)} · {record.formType} form v
+        {record.areaName ?? "no area"} · record {recordName(record.shortCode, record.id)} · {record.formType} form v
         {record.formVersion} · <strong>version {record.version}</strong>
         <br />
         Captured by {record.createdByName}, {shortTime(record.createdAt)} · last change by{" "}

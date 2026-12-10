@@ -74,6 +74,7 @@ const EPOCH_CURSOR = "1970-01-01 00:00:00.000000";
 // Never SELECT *: password_hash is one join away on both user joins.
 const PAGE_SQL = `
   SELECT r.id,
+         r.short_code   AS shortCode,
          ar.name        AS areaName,
          r.form_version AS formVersion,
          UNIX_TIMESTAMP(r.created_at) AS createdAtEpoch,
@@ -189,6 +190,7 @@ async function* recordPages(conn, { organizationId, formType, includeDeleted, st
     if (page.length === 0) return;
 
     yield page.map((row) => ({
+      shortCode: row.shortCode,
       id: row.id,
       areaName: row.areaName,
       formVersion: row.formVersion,

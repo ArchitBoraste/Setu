@@ -33,13 +33,28 @@ router.get(
               title,
               fields,
               follow_up_field AS followUpField,
+              match_name_field     AS matchNameField,
+              match_phone_field    AS matchPhoneField,
+              match_location_field AS matchLocationField,
               DATE_FORMAT(published_at, '${SERVER_TIME_FORMAT}') AS publishedAt
          FROM form_definitions
         WHERE organization_id = ? AND status = 'published'
         ORDER BY form_type ASC, version ASC`,
       [req.user.organizationId]
     );
-    res.json({ forms: rows });
+    // The duplicate check fields travel with the version, so a phone checks a
+    // new record against its own records offline, by the rules the server
+    // will use (client/src/duplicates/matchRules.js).
+    res.json({
+      forms: rows.map(({ matchNameField, matchPhoneField, matchLocationField, ...form }) => ({
+        ...form,
+        matchFields: {
+          name: matchNameField ?? null,
+          phone: matchPhoneField ?? null,
+          location: matchLocationField ?? null,
+        },
+      })),
+    });
   })
 );
 

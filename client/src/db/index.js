@@ -207,6 +207,41 @@ db.version(9).stores({
   reviews: "recordId",
 });
 
+// Version 10 brings short record codes (K7QM-00042). No index: a worker's
+// list is already in memory when they search it, and a phone holds one area.
+//
+//   records     every row gets shortCode, null until it has one. A synced row
+//               learns its code from the server; an unsent one is numbered by
+//               this install before it is pushed.
+//   meta        shortCodesOwed, so the first sync numbers the unsent records
+//               captured before this version, oldest first, once the install
+//               has its prefix. And refetchAll:<userId> beside each user's
+//               cursor: that user's next pull reads every record in scope once
+//               from the beginning, this install's own writes included, to
+//               learn the codes the server gave records that existed before
+//               codes did (migration 010 numbers them without moving
+//               updated_at, so no delta would ever carry them). After that one
+//               pull the flag is gone and pulls are deltas again.
+//
+// The strings are literals, not imports: an upgrade describes the data as it
+// was when it shipped.
+db.version(10).upgrade(async (tx) => {
+  await tx
+    .table("records")
+    .toCollection()
+    .modify((row) => {
+      row.shortCode ??= null;
+    });
+
+  const meta = tx.table("meta");
+  const cursors = await meta.filter((row) => String(row.key).startsWith("syncCursor:")).toArray();
+  for (const cursor of cursors) {
+    const userId = String(cursor.key).slice("syncCursor:".length);
+    await meta.put({ key: `refetchAll:${userId}`, value: true });
+  }
+  await meta.put({ key: "shortCodesOwed", value: true });
+});
+
 // Fired when another tab running newer code wants to upgrade the schema. Until
 // this tab closes the database, that upgrade is blocked and the new tab hangs on
 // an unopened database. Closing here unblocks it; this tab's own queries then

@@ -10,7 +10,9 @@ import {
   RESOLVED_DEVICE_ID,
   canonicalJson,
   classifyPush,
+  isShortCodeDuplicate,
   mayWrite,
+  shortCodeVerdict,
   validateEnvelope,
 } from "../sync/pushRules.js";
 import { definitionKey } from "../forms/formRules.js";
@@ -283,6 +285,7 @@ describe("validateEnvelope", () => {
       "id",
       "payload",
       "payloadText",
+      "shortCode",
     ]);
     assert.equal(result.value.payloadText, JSON.stringify(result.value.payload));
   });
@@ -505,5 +508,103 @@ describe("mayWrite: field workers share their area", () => {
     const supervisor = actor({ id: SUPERVISOR, role: "supervisor", areaId: null });
     assert.equal(mayWrite(supervisor, heldRow({ areaId: SHIRUR })), true);
     assert.equal(mayWrite(supervisor, heldRow({ areaId: null })), true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Short codes
+// ---------------------------------------------------------------------------
+
+describe("validateEnvelope: shortCode", () => {
+  test("absent or null is a record with no code: an older build, accepted", () => {
+    assert.equal(envelope(wireItem()).value.shortCode, null);
+    assert.equal(envelope(wireItem({ shortCode: null })).value.shortCode, null);
+  });
+
+  test("a canonical code is carried through as it is", () => {
+    assert.equal(envelope(wireItem({ shortCode: "K7QM-00042" })).value.shortCode, "K7QM-00042");
+    assert.equal(envelope(wireItem({ shortCode: "K7QM-100000" })).value.shortCode, "K7QM-100000");
+  });
+
+  test("anything else is a malformed envelope, refused before any lookup", () => {
+    for (const shortCode of [
+      "k7qm-00042", // lower case: one spelling only
+      "K7QM-0042", // under five digits
+      "K7QM-000042", // padded past five
+      "K7QM00042", // no dash
+      "KIQM-00042", // I is not in the alphabet
+      "K7QM-00000", // counters start at 1
+      42,
+      "",
+    ]) {
+      const result = envelope(wireItem({ shortCode }));
+      assert.equal(result.error?.reason, REJECT_REASON.ENVELOPE, String(shortCode));
+    }
+  });
+});
+
+describe("shortCodeVerdict: a code is read only from the insert", () => {
+  const base = { shortCode: "K7QM-00042", devicePrefix: "K7QM", holderId: null, recordId: RECORD_ID };
+
+  test("no code: insert without one", () => {
+    assert.equal(shortCodeVerdict({ ...base, shortCode: null }), null);
+    assert.equal(shortCodeVerdict({ ...base, shortCode: undefined, devicePrefix: null }), null);
+  });
+
+  test("the install's own prefix and a code nobody holds: insert with it", () => {
+    assert.equal(shortCodeVerdict(base), null);
+  });
+
+  test("a code another record already holds is short_code_conflict, the first holder keeps it", () => {
+    const verdict = shortCodeVerdict({ ...base, holderId: "99999999-9999-4999-8999-999999999999" });
+    assert.equal(verdict.outcome, PUSH_OUTCOME.REJECT);
+    assert.equal(verdict.reason, REJECT_REASON.SHORT_CODE_CONFLICT);
+    assert.equal(verdict.reason, "short_code_conflict");
+    assert.match(verdict.message, /K7QM-00042/);
+  });
+
+  test("a prefix that is not this install's is short_code_conflict too: the remedy is the same", () => {
+    assert.equal(
+      shortCodeVerdict({ ...base, devicePrefix: "R2D2" }).reason,
+      REJECT_REASON.SHORT_CODE_CONFLICT
+    );
+    // An install the server has no prefix for (its registration was lost).
+    assert.equal(
+      shortCodeVerdict({ ...base, devicePrefix: null }).reason,
+      REJECT_REASON.SHORT_CODE_CONFLICT
+    );
+    // The reserved backfill prefix is never an install's.
+    assert.equal(
+      shortCodeVerdict({ ...base, shortCode: "ZZZZ-00001", devicePrefix: "K7QM" }).reason,
+      REJECT_REASON.SHORT_CODE_CONFLICT
+    );
+  });
+
+  test("the record itself holding the code is not a clash (a race re-read finds its own row)", () => {
+    assert.equal(shortCodeVerdict({ ...base, holderId: RECORD_ID }), null);
+  });
+});
+
+describe("isShortCodeDuplicate: which unique key a racing insert tripped", () => {
+  test("the short-code key is a short_code_conflict", () => {
+    assert.equal(
+      isShortCodeDuplicate({
+        code: "ER_DUP_ENTRY",
+        sqlMessage: "Duplicate entry 'org-K7QM-00042' for key 'records.uq_records_org_short_code'",
+      }),
+      true
+    );
+  });
+
+  test("the primary key is the id race, retried through the ladder as before", () => {
+    assert.equal(
+      isShortCodeDuplicate({
+        code: "ER_DUP_ENTRY",
+        sqlMessage: `Duplicate entry '${RECORD_ID}' for key 'records.PRIMARY'`,
+      }),
+      false
+    );
+    assert.equal(isShortCodeDuplicate({ code: "ER_LOCK_DEADLOCK" }), false);
+    assert.equal(isShortCodeDuplicate(null), false);
   });
 });

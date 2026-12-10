@@ -12,8 +12,10 @@ import ConflictReviewScreen from "./conflicts/ConflictReviewScreen.jsx";
 import AdminScreen from "./admin/AdminScreen.jsx";
 import DashboardScreen from "./dashboard/DashboardScreen.jsx";
 import ReviewQueueScreen from "./reviews/ReviewQueueScreen.jsx";
+import DuplicateQueueScreen from "./duplicates/DuplicateQueueScreen.jsx";
 import { DATABASE_OUTDATED_EVENT } from "./db/index.js";
 import { refreshForms } from "./sync/formSync.js";
+import { registerInstall } from "./sync/deviceRegistration.js";
 
 // Temporary screen that proves the auth flow works. The real UI replaces it.
 
@@ -117,6 +119,10 @@ const CAN_SEE_DASHBOARD = new Set(["supervisor", "admin"]);
 // A field worker is told about decisions by sync, never shown this queue.
 const CAN_REVIEW_RECORDS = new Set(["supervisor", "admin"]);
 
+// And for possible duplicates, enforced by /api/duplicates. A field worker
+// meets duplicates only as the advisory prompt when saving a new record.
+const CAN_DECIDE_DUPLICATES = new Set(["supervisor", "admin"]);
+
 function SignedIn({ user, mode, online, onSignOut, onRemove, busy }) {
   return (
     <div>
@@ -139,6 +145,8 @@ function SignedIn({ user, mode, online, onSignOut, onRemove, busy }) {
       {CAN_SEE_DASHBOARD.has(user.role) && <DashboardScreen online={online} />}
 
       {CAN_REVIEW_RECORDS.has(user.role) && <ReviewQueueScreen online={online} />}
+
+      {CAN_DECIDE_DUPLICATES.has(user.role) && <DuplicateQueueScreen online={online} />}
 
       {CAN_REVIEW_CONFLICTS.has(user.role) && <ConflictReviewScreen />}
 
@@ -220,7 +228,13 @@ export default function App() {
       // come down now rather than at the first sync. Not awaited: signing in
       // must not wait on it, and capture already works with whatever forms the
       // phone holds (or the built-in one).
-      if (result.mode === "online") void refreshForms().catch(() => {});
+      if (result.mode === "online") {
+        void refreshForms().catch(() => {});
+        // And this install's short-code prefix, so what is captured from now
+        // on is numbered on the spot, offline. The same prefix every time;
+        // a failure here only means the next sync asks instead.
+        void registerInstall().catch(() => {});
+      }
     });
 
   const handleSignOut = () =>

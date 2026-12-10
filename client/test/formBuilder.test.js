@@ -8,7 +8,9 @@ import {
   publishedKeyTypes,
   removeField,
   replaceField,
+  matchRolesFor,
   setFollowUp,
+  setMatchField,
   suggestKey,
   toDefinitionBody,
   toDefinitionField,
@@ -169,6 +171,72 @@ describe("the follow-up date in the builder", () => {
     const without = removeField(editor, cardOf(editor, "notes").uid);
     assert.equal(toDefinitionBody(without).followUpField, "nextVisitDate");
     assert.equal(without.fields.length, editor.fields.length - 1);
+  });
+});
+
+describe("duplicate check fields in the builder", () => {
+  const PHONE = { key: "phone", label: "Phone", type: "text", required: false };
+  const HOME = { key: "home", label: "Home", type: "location", required: false };
+  const draft = (matchFields) => ({
+    ...DRAFT,
+    fields: [...HOUSEHOLD_SURVEY_V1.fields, PHONE, HOME],
+    matchFields,
+  });
+  const cardOf = (editor, key) => editor.fields.find((field) => field.key === key);
+  const MARKED = { name: "householdName", phone: "phone", location: "home" };
+
+  test("which card types may play which role", () => {
+    assert.deepEqual(matchRolesFor("text"), ["name", "phone"]);
+    assert.deepEqual(matchRolesFor("number"), ["phone"]);
+    assert.deepEqual(matchRolesFor("location"), ["location"]);
+    assert.deepEqual(matchRolesFor("date"), []);
+  });
+
+  test("held as cards, sent as keys; a draft without any sends nulls", () => {
+    const editor = toEditor(draft(MARKED), new Map());
+    assert.equal(editor.matchUids.phone, cardOf(editor, "phone").uid);
+    assert.deepEqual(toDefinitionBody(editor).matchFields, MARKED);
+    assert.deepEqual(toDefinitionBody(toEditor(draft(undefined), new Map())).matchFields, {
+      name: null,
+      phone: null,
+      location: null,
+    });
+  });
+
+  test("a renamed card keeps its role, sent under its new key", () => {
+    const editor = toEditor(draft(MARKED), new Map());
+    const renamed = replaceField(editor, { ...cardOf(editor, "phone"), key: " mobile " });
+    assert.equal(toDefinitionBody(renamed).matchFields.phone, "mobile");
+  });
+
+  test("one card per role: ticking another card moves the role", () => {
+    const editor = toEditor(draft(MARKED), new Map());
+    const name = cardOf(editor, "householdName");
+    const moved = setMatchField(editor, "phone", name.uid, true);
+    // And one role per card: the name card became the phone, so no name.
+    assert.deepEqual(toDefinitionBody(moved).matchFields, { name: null, phone: "householdName", location: "home" });
+  });
+
+  test("unticking clears the role; unticking another card changes nothing", () => {
+    const editor = toEditor(draft(MARKED), new Map());
+    assert.equal(setMatchField(editor, "phone", cardOf(editor, "home").uid, false), editor);
+    assert.equal(setMatchField(editor, "phone", cardOf(editor, "phone").uid, false).matchUids.phone, null);
+    assert.equal(setMatchField(editor, "nickname", cardOf(editor, "phone").uid, true), editor);
+  });
+
+  test("retyping a card to a type that cannot play its role clears it", () => {
+    const editor = toEditor(draft(MARKED), new Map());
+    const phone = cardOf(editor, "phone");
+    assert.equal(replaceField(editor, { ...phone, type: "number" }).matchUids.phone, phone.uid);
+    assert.equal(replaceField(editor, { ...phone, type: "date" }).matchUids.phone, null);
+    const home = cardOf(editor, "home");
+    assert.equal(replaceField(editor, { ...home, type: "text" }).matchUids.location, null);
+  });
+
+  test("removing a card clears its role", () => {
+    const editor = toEditor(draft(MARKED), new Map());
+    const without = removeField(editor, cardOf(editor, "home").uid);
+    assert.deepEqual(toDefinitionBody(without).matchFields, { ...MARKED, location: null });
   });
 });
 

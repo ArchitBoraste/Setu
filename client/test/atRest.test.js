@@ -1,6 +1,7 @@
 import { createFakeServer, dumpDatabase, makeUser, remoteRecord, resetPhone, SERVER_TIME } from "./helpers/fakeSetu.js";
 import { before, describe, test } from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import { db } from "../src/db/index.js";
 import { login, logout, prepareUnlockedData } from "../src/auth/authService.js";
 import {
@@ -12,7 +13,9 @@ import {
 } from "../src/records/recordService.js";
 import { runSync } from "../src/sync/syncEngine.js";
 import { PLAIN_FIELDS, SEALED_FIELDS } from "../src/db/sealed.js";
-import { isEnvelope } from "../src/crypto/cipher.js";
+import { isBinaryEnvelope, isEnvelope } from "../src/crypto/cipher.js";
+import { cachePhoto, localPhotoBytes, savePhoto } from "../src/photos/photoStore.js";
+import { PHOTO_MARKER, binariesIn, containsBytes, fakeCompressed, fakeImageBytes } from "./helpers/fakePhotos.js";
 
 // NO PLAINTEXT AT REST. Every flow that writes household data — capture, edit,
 // delete, a push answered with a conflict, a pulled record, a pulled conflict
@@ -38,6 +41,11 @@ let asha;
 let meena;
 let pulledConflict;
 let dump;
+// Photos: one that went up with its record, one still waiting on the phone,
+// and a viewed copy from a record whose household then withdrew consent.
+let syncedPhoto;
+let unsentPhoto;
+let withdrawnPhoto;
 
 before(async () => {
   await resetPhone();
@@ -67,6 +75,14 @@ before(async () => {
     payload: { head_name: "Sunita Patil (duplicate)", phone: "9876543210", village: "वडगाव" },
   });
   await softDeleteRecord(deleted.id);
+  const photographedId = crypto.randomUUID();
+  syncedPhoto = await savePhoto({ recordId: photographedId, fieldKey: "house_photos", compressed: fakeCompressed({ tag: "synced" }) });
+  await createRecord({
+    id: photographedId,
+    formType: "household_survey",
+    formVersion: 1,
+    payload: { head_name: "Sunita Patil", house_photos: [syncedPhoto] },
+  });
 
   // The server refuses one push with a conflict, answering its own copy.
   server.conflictIds.add(kept.id);
@@ -95,6 +111,7 @@ before(async () => {
   assert.equal(first.conflicts, 1);
   assert.equal(first.received, 1);
   assert.equal(first.reviewsReceived, 1);
+  assert.equal(first.photosUploaded, 1);
 
   // A conflict copy refreshed by a pull: the server's newer version of a row
   // this phone holds in conflict.
@@ -119,8 +136,27 @@ before(async () => {
     pulled,
     { ...pulledConflict, version: 2, payload: {}, deletedAt: SERVER_TIME, consentWithdrawnAt: SERVER_TIME },
   ];
+  withdrawnPhoto = crypto.randomUUID();
+  await cachePhoto({
+    id: withdrawnPhoto,
+    recordId: pulledConflict.id,
+    fieldKey: "house_photos",
+    variant: "thumb",
+    bytes: fakeImageBytes(800, "withdrawn"),
+    mime: "image/jpeg",
+  });
   const purge = await runSync();
   assert.equal(purge.purged, 1, JSON.stringify(purge));
+
+  // Taken after the last sync: waits on the phone, sealed.
+  const laterId = crypto.randomUUID();
+  unsentPhoto = await savePhoto({ recordId: laterId, fieldKey: "house_photos", compressed: fakeCompressed({ tag: "unsent" }) });
+  await createRecord({
+    id: laterId,
+    formType: "household_survey",
+    formVersion: 1,
+    payload: { head_name: "Sunita Patil", house_photos: [unsentPhoto] },
+  });
 
   dump = await dumpDatabase();
 });
@@ -200,6 +236,42 @@ describe("no plaintext at rest", () => {
 
   test("the consent purge deleted the withdrawn record from the phone", async () => {
     assert.equal(await db.records.get(pulledConflict.id), undefined);
+  });
+
+  test("no photo byte is stored in the clear: every binary value in every table is searched", () => {
+    const marker = new TextEncoder().encode(PHOTO_MARKER);
+    // The search finds the marker in a plaintext photo, so "not found" means something.
+    assert.equal(containsBytes(fakeImageBytes(200), marker), true);
+    const binaries = binariesIn(dump);
+    assert.ok(binaries.length >= 4, "the photo files are in the dump");
+    for (const bytes of binaries) assert.equal(containsBytes(bytes, marker), false, "photo bytes found at rest");
+    assert.equal(JSON.stringify(dump).includes(PHOTO_MARKER), false);
+  });
+
+  test("photo metadata is all on the plaintext list; photo files are binary envelopes", () => {
+    assert.ok(dump.attachments.length >= 2);
+    for (const table of ["attachments", "attachmentBytes"]) {
+      const allowed = new Set([...(SEALED_FIELDS[table] ?? []), ...PLAIN_FIELDS[table]]);
+      for (const row of dump[table]) {
+        for (const field of Object.keys(row)) assert.ok(allowed.has(field), `${table}.${field} is on neither list`);
+      }
+    }
+    for (const row of dump.attachmentBytes) {
+      assert.ok(isBinaryEnvelope(row.bytes), `${row.id} ${row.variant} is sealed`);
+      assert.equal(typeof row.sealedWith, "string");
+    }
+  });
+
+  test("the photos open again: the synced one kept as a copy, the unsent one whole", async () => {
+    assert.deepEqual(await localPhotoBytes(unsentPhoto, "full"), fakeCompressed({ tag: "unsent" }).full.bytes);
+    assert.deepEqual(await localPhotoBytes(syncedPhoto, "thumb"), fakeCompressed({ tag: "synced" }).thumb.bytes);
+    assert.equal((await db.attachments.get(syncedPhoto)).state, "cached");
+    assert.equal((await db.attachments.get(unsentPhoto)).state, "pending");
+  });
+
+  test("the consent purge deleted the withdrawn record's photo, metadata and bytes", async () => {
+    assert.equal(await db.attachments.get(withdrawnPhoto), undefined);
+    assert.equal(await db.attachmentBytes.where("id").equals(withdrawnPhoto).count(), 0);
   });
 });
 

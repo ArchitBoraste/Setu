@@ -16,6 +16,7 @@ import { OPEN_PAIR_LIVE_SQL, PAIR_RECORDS_JOIN } from "../duplicates/duplicateSq
 import { detectAfterWrites } from "../duplicates/duplicateDetection.js";
 import { loadSensitiveFields } from "../masking/sensitiveFields.js";
 import { toQueueItem } from "../duplicates/duplicateViews.js";
+import { attachmentStore } from "./attachments.js";
 
 // Possible duplicate households: the supervisor's queue and its two decisions.
 //
@@ -340,6 +341,17 @@ router.post(
             .status(409)
             .json({ error: "Someone has already decided this pair.", reason: "already_decided" });
         }
+
+        // The removed household's photos go with it, rows and files, files
+        // before the commit (as in consent/withdrawConsent.js): a removal never
+        // succeeds with the photos left on disk. removed_payload above still
+        // names their ids, so a restore by hand brings back the answers and a
+        // placeholder where each photo was.
+        await conn.query(`DELETE FROM attachments WHERE record_id = ? AND organization_id = ?`, [
+          removeRecord.id,
+          removeRecord.organizationId,
+        ]);
+        await attachmentStore.deleteRecordFiles(removeRecord.organizationId, removeRecord.id);
 
         await conn.commit();
         res.json({

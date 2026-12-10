@@ -207,7 +207,7 @@ async function updateVisibleRecord(id, changes) {
  * because the server would refuse the record anyway (consent_missing), after
  * the worker has left the household.
  */
-export async function createRecord({ formType, formVersion = 1, payload, definition = null, consentGiven = false }) {
+export async function createRecord({ id = null, formType, formVersion = 1, payload, definition = null, consentGiven = false }) {
   assertWritable();
   const user = await requireUser();
 
@@ -224,7 +224,10 @@ export async function createRecord({ formType, formVersion = 1, payload, definit
   const now = Date.now();
 
   const row = {
-    id: newUuid(),
+    // The id the form minted when it opened, so the photos taken in it
+    // (stored as they were taken, under this id) belong to this record. A
+    // fresh one when the caller has none.
+    id: id ?? newUuid(),
     organizationId: user.organizationId,
     createdBy: user.userId,
     // Names for the list, which is shared once supervisors see everyone's rows.

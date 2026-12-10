@@ -200,3 +200,52 @@ export function seal(key, value, aad) {
 export async function open(key, envelope, aad) {
   return JSON.parse(decoder.decode(await openBytes(key, envelope, aad)));
 }
+
+// ---------------------------------------------------------------------------
+// Binary envelopes, for photos
+// ---------------------------------------------------------------------------
+//
+// { v: 1, iv, bin }: the same AES-GCM with a fresh IV and the same additional
+// data rule as a field, but the ciphertext kept as an ArrayBuffer, which
+// IndexedDB stores as bytes. base64 would make a 400 KB photo 533 KB, and
+// JSON-encoding the bytes first (seal) would make it several times that.
+
+export function isBinaryEnvelope(value) {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    value.v === ENVELOPE_VERSION &&
+    typeof value.iv === "string" &&
+    value.bin instanceof ArrayBuffer
+  );
+}
+
+/** Encrypts raw bytes. `aad` names the photo and which of its files this is. */
+export async function sealBinary(key, bytes, aad) {
+  const iv = randomBytes(IV_BYTES);
+  const bin = await subtle().encrypt({ name: "AES-GCM", iv, additionalData: encoder.encode(aad) }, key, bytes);
+  return { v: ENVELOPE_VERSION, iv: toBase64(iv), bin };
+}
+
+/** The bytes back, or throws if the key, the aad or the ciphertext are wrong. */
+export async function openBinary(key, envelope, aad) {
+  if (!isBinaryEnvelope(envelope)) throw new Error("Not an encrypted photo");
+  const plain = await subtle().decrypt(
+    { name: "AES-GCM", iv: fromBase64(envelope.iv), additionalData: encoder.encode(aad) },
+    key,
+    envelope.bin
+  );
+  return new Uint8Array(plain);
+}
+
+/**
+ * SHA-256 of some bytes, lower-case hex. A photo upload declares the hash of
+ * each file and of each chunk, and the server checks both. Here because it is
+ * crypto.subtle; lib/sha256.js is the synchronous one for short text.
+ */
+export async function digestHex(bytes) {
+  const digest = new Uint8Array(await subtle().digest("SHA-256", bytes));
+  let hex = "";
+  for (const byte of digest) hex += byte.toString(16).padStart(2, "0");
+  return hex;
+}

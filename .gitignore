@@ -16,3 +16,5 @@ bench/results/**
 !bench/results/**/
 !bench/results/**/*.md
 !bench/results/**/*.csv
+# photo files uploaded to a development server (ATTACHMENT_DIR): household data
+server/data/

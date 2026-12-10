@@ -23,6 +23,11 @@
 //   yesno     nothing more; the answer is true or false
 //   location  nothing more; the answer is { lat, lng, accuracyM, capturedAt }
 //             from the phone's GPS — see checkLocation below
+//   photo     maxCount (1 to MAX_PHOTOS_PER_FIELD, default 1); the answer is
+//             an array of attachment ids, one per photo, never the image. The
+//             bytes are uploaded apart from the record (routes/attachments.js)
+//             and a push naming an id the server does not hold complete is
+//             refused retryably (attachments/attachmentRules.js).
 //
 // followUpField is the key of ONE date field whose answer is when the
 // household should next be visited, or null. Phones list records by it
@@ -60,7 +65,17 @@
 import { Buffer } from "node:buffer";
 import { checkConsentSettings } from "../consent/consentRules.js";
 
-export const FIELD_TYPES = Object.freeze(["text", "number", "date", "select", "yesno", "location"]);
+export const FIELD_TYPES = Object.freeze(["text", "number", "date", "select", "yesno", "location", "photo"]);
+
+// How many photos one photo question may ask for. Small on purpose: each is
+// up to ~400 KB a worker uploads over a field connection, and every phone in
+// the area may later fetch it.
+export const MAX_PHOTOS_PER_FIELD = 5;
+
+// An attachment id: a UUID in its canonical lower-case spelling, the one the
+// phone mints. One spelling only, so the same photo is the same id in every
+// comparison (the reference check, the merge check, a retry's payload).
+export const ATTACHMENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 // ---------------------------------------------------------------------------
 // Limits. The byte limits are the ones push has always enforced; they moved
@@ -124,6 +139,7 @@ const TYPE_PROPS = {
   select: ["options"],
   yesno: [],
   location: [],
+  photo: ["maxCount"],
 };
 
 const COMMON_PROPS = ["key", "label", "type", "required", "sensitive"];
@@ -279,6 +295,20 @@ function checkField(field) {
         options.push(text);
       }
       value.options = options;
+    }
+  }
+
+  if (type === "photo") {
+    // Always stored, default 1, so every reader of a published version sees
+    // the limit it was published with rather than guessing a default.
+    if (isSet(field.maxCount)) {
+      if (!Number.isInteger(field.maxCount) || field.maxCount < 1 || field.maxCount > MAX_PHOTOS_PER_FIELD) {
+        fail("maxCount", `Photos allowed must be a whole number from 1 to ${MAX_PHOTOS_PER_FIELD}.`);
+      } else {
+        value.maxCount = field.maxCount;
+      }
+    } else {
+      value.maxCount = 1;
     }
   }
 
@@ -668,6 +698,46 @@ function checkLocation(name, value) {
   return null;
 }
 
+/**
+ * Why a photo answer is malformed, or null: an array of 1 to maxCount distinct
+ * attachment ids. An empty array is refused rather than read as unanswered:
+ * "no photo" is null, one spelling only, as for every other type. Whether the
+ * ids name photos that were really uploaded is decided at the push, against
+ * the attachments table (attachmentsVerdict in attachments/attachmentRules.js).
+ */
+function checkPhotos(name, field, value) {
+  if (!Array.isArray(value)) return `${name} must be a list of photos`;
+  if (value.length === 0) return `${name} must hold at least one photo, or be unanswered`;
+  const limit = field.maxCount ?? 1;
+  if (value.length > limit) return `${name} may hold at most ${limit} photo${limit === 1 ? "" : "s"}`;
+  for (const id of value) {
+    if (typeof id !== "string" || !ATTACHMENT_ID_RE.test(id)) {
+      return `${name} must list photos by their attachment ids`;
+    }
+  }
+  if (new Set(value).size !== value.length) return `${name} lists the same photo twice`;
+  return null;
+}
+
+/**
+ * Every attachment id a payload names, by the photo field naming it:
+ * Map(fieldKey -> ids). Only fields the definition declares as photos, and
+ * only arrays: anything else has already been refused by validatePayload, or
+ * is not a photo (a mask, on a supervisor's phone).
+ */
+export function attachmentIdsOf(definition, payload) {
+  const byField = new Map();
+  if (!isPlainObject(payload)) return byField;
+  for (const field of definition?.fields ?? []) {
+    if (field.type !== "photo") continue;
+    const value = payload[field.key];
+    if (!Array.isArray(value)) continue;
+    const ids = value.filter((id) => typeof id === "string");
+    if (ids.length > 0) byField.set(field.key, ids);
+  }
+  return byField;
+}
+
 /** Why one answer does not fit its field, or null. Never quotes the answer. */
 function checkAnswer(field, value) {
   const name = `field ${quote(field.key)}`;
@@ -709,6 +779,8 @@ function checkAnswer(field, value) {
       return typeof value === "boolean" ? null : `${name} must be yes (true) or no (false)`;
     case "location":
       return checkLocation(name, value);
+    case "photo":
+      return checkPhotos(name, field, value);
     default:
       return `${name} has a type this server does not know`;
   }

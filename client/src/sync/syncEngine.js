@@ -28,6 +28,9 @@ import {
   isWithdrawnPushResult,
   purgeWithdrawn,
 } from "../records/consentPurge.js";
+import { settlePhotosOfAccepted } from "../photos/photoStore.js";
+import { requeueMissingPhotos, sweepPhotosBeforePush, uploadPhotosOf } from "./photoUpload.js";
+import { failureMessage } from "../photos/uploadRules.js";
 import {
   PULL_ACTION,
   RESOLUTION_ACTION,
@@ -78,6 +81,10 @@ const MAX_RENUMBER_ROUNDS = 3;
 // The reason the server gives a refused short code. Not final, unlike every
 // other rejection: the device takes its next number and pushes again itself.
 const SHORT_CODE_CONFLICT = "short_code_conflict";
+// How many times one sync uploads photos again for records the server
+// answered "retry" (it did not hold every photo they name), before leaving
+// them for the next sync. Bounded for the same reason as renumbering.
+const MAX_PHOTO_ROUNDS = 2;
 
 const MAX_PUSH_ATTEMPTS = 4;
 const BASE_BACKOFF_MS = 1_000;
@@ -153,6 +160,10 @@ export const PUSH_STATUS = {
   CONFLICT: "conflict",
   REJECTED: "rejected",
   FAILED: "failed",
+  // Not a verdict: the record names a photo the server does not hold yet. The
+  // row stays pending; this sync uploads the photos named in `missing` and
+  // pushes it again (see pushPending).
+  RETRY: "retry",
 };
 
 /**
@@ -356,9 +367,9 @@ async function sealAnswers(results, sentById) {
   return sealed;
 }
 
-async function applyResults(user, sentById, results, summary, refusedCodes) {
+async function applyResults(user, sentById, results, summary, refusedCodes, photoRetries) {
   const sealedById = await sealAnswers(results, sentById);
-  await db.transaction("rw", db.records, db.reviews, async () => {
+  await db.transaction("rw", db.records, db.reviews, db.attachments, db.attachmentBytes, async () => {
     for (const result of results) {
       const sent = sentById.get(result.id);
       // An answer about a record this device did not send. Nothing sensible to
@@ -419,7 +430,25 @@ async function applyResults(user, sentById, results, summary, refusedCodes) {
             ? { ...sealedById.get(row.id), maskedFields: result.maskedFields }
             : {}),
         });
+        // Its photos are now the server's too: kept as evictable copies, and
+        // any the accepted version does not name (a masked echo names none)
+        // leave the phone. Not after an edit in flight, whose photos are
+        // still to be sent.
+        if (!editedInFlight) {
+          await settlePhotosOfAccepted(
+            row.id,
+            result.payload && Array.isArray(result.maskedFields) ? result.payload : sent.payload
+          );
+        }
         summary.accepted += 1;
+        continue;
+      }
+
+      if (result.status === PUSH_STATUS.RETRY) {
+        // Left pending, untouched. pushPending uploads what is missing and
+        // sends the record again.
+        photoRetries.set(row.id, Array.isArray(result.missing) ? result.missing : []);
+        summary.photoRetries += 1;
         continue;
       }
 
@@ -476,27 +505,71 @@ async function applyResults(user, sentById, results, summary, refusedCodes) {
   });
 }
 
+// A record held back because of a photo: the reason, sealed like any server
+// message, on the row (still PENDING, so the next sync tries again). Only
+// while the row is still this user's unsent change.
+async function notePhotoProblem(user, id, message) {
+  const sealed = await sealRecordChanges(id, { syncError: { reason: "photo", message, at: Date.now() } });
+  await db.transaction("rw", db.records, async () => {
+    const row = await db.records.get(id);
+    if (!row || row.lastEditedBy !== user.userId || row.syncState !== SYNC_STATE.PENDING) return;
+    await db.records.update(id, { syncError: sealed.syncError, sealedWith: sealed.sealedWith });
+  });
+}
+
 async function pushPending(user, summary) {
   const seen = new Set();
   // Read once for the whole push: it is one value per install, and asking per
   // batch would open a Dexie transaction for something that cannot change.
   const deviceId = await getDeviceId();
   let renumberRounds = 0;
+  let photoRounds = 0;
+  await sweepPhotosBeforePush(user);
 
   for (;;) {
-    const batch = await collectPendingBatch(user, seen, summary);
-    if (batch.length === 0) return;
+    const collected = await collectPendingBatch(user, seen, summary);
+    if (collected.length === 0) return;
+
+    // PHOTOS FIRST. Every photo a record names goes up before the record:
+    // the server accepts no payload naming a photo it does not hold whole.
+    // A record whose photos did not all make it waits, pending, for the next
+    // sync; one whose photo can never be sent says so on the row.
+    const { held } = await uploadPhotosOf(user, collected, summary);
+    for (const [id, message] of held) {
+      seen.add(id);
+      await notePhotoProblem(user, id, message);
+    }
+    const batch = collected.filter((row) => !held.has(row.id));
+    if (batch.length === 0) continue;
 
     const sentById = new Map(batch.map((row) => [row.id, row]));
     summary.attempted += batch.length;
 
     const refusedCodes = new Set();
+    const photoRetries = new Map();
     const response = await pushBatchWithRetry(batch.map((row) => toWire(row, deviceId)));
-    await applyResults(user, sentById, response.results ?? [], summary, refusedCodes);
+    await applyResults(user, sentById, response.results ?? [], summary, refusedCodes, photoRetries);
 
     // Marked seen whatever the answer was, including the rows that stayed
     // pending, so this run cannot loop on them.
     for (const row of batch) seen.add(row.id);
+
+    // RETRY: the server did not hold every photo a record names (this phone
+    // thought one was uploaded, or an unfinished upload was cleared after a
+    // day). The ones still on the phone are queued again and the record is
+    // sent again; one no longer on the phone is a problem only the worker can
+    // fix, by removing and retaking it.
+    if (photoRetries.size > 0 && photoRounds < MAX_PHOTO_ROUNDS) {
+      photoRounds += 1;
+      for (const [id, missing] of photoRetries) {
+        const lost = await requeueMissingPhotos(user.userId, missing);
+        if (lost.length > 0) {
+          await notePhotoProblem(user, id, failureMessage("lost"));
+          continue;
+        }
+        seen.delete(id);
+      }
+    }
 
     // SHORT_CODE_CONFLICT: ask the server for this install's prefix again
     // (it may have changed, if the server lost the registration), give the
@@ -714,7 +787,7 @@ async function applyPulledPage(user, records, summary) {
     })
   );
 
-  await db.transaction("rw", db.records, db.reviews, async () => {
+  await db.transaction("rw", db.records, db.reviews, db.attachments, db.attachmentBytes, async () => {
     for (const remote of records) {
       const stored = await db.records.get(remote.id);
       const { local, foreignHeld } = judgedLocal(stored);
@@ -905,7 +978,7 @@ function heldAsDeleted(local) {
 async function applyResolutions(user, resolutions, summary, deviceId) {
   if (resolutions.length === 0) return;
 
-  await db.transaction("rw", db.records, db.reviews, async () => {
+  await db.transaction("rw", db.records, db.reviews, db.attachments, db.attachmentBytes, async () => {
     for (const resolution of resolutions) {
       const stored = await db.records.get(resolution.recordId);
 
@@ -1355,6 +1428,15 @@ function emptySummary() {
     failed: 0,
     // Records whose short code the server refused, renumbered and sent again.
     renumbered: 0,
+    // Photos. Uploaded this sync; refused for good (the record says to retake
+    // them); records held back because a photo did not go up; records the
+    // server answered "retry" for; and why uploads stopped early, if they did
+    // (a rate limit, the daily cap).
+    photosUploaded: 0,
+    photosFailed: 0,
+    photosWaiting: 0,
+    photoRetries: 0,
+    photoError: null,
     // Records deleted from this device because the household withdrew consent:
     // by a push answer, a pulled tombstone or a resolution.
     purged: 0,

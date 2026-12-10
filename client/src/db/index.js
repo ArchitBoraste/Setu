@@ -260,6 +260,30 @@ db.version(11).stores({
   keyring: "userId",
 });
 
+// Version 12 brings photos (client/src/photos). Two tables, so that what is
+// asked of the one most often never reads the other:
+//
+//   attachments       one row per photo this phone holds, METADATA ONLY, all
+//                     plaintext: id, recordId, fieldKey, ownerId (who took it
+//                     here), state, mime, sizes, which files are held, upload
+//                     progress, timestamps. Never an answer, never bytes.
+//                       state "pending"   taken here, not yet on the server
+//                       state "uploaded"  on the server; its record not yet
+//                       state "cached"    a copy of the server's, kept for
+//                                         viewing offline and evicted by age
+//                                         under a size cap (LRU)
+//   attachmentBytes   the photo files, one row per [id+variant] (full, thumb),
+//                     each sealed with the user's data key (db/sealed.js).
+//                     Kept apart so the size cap can walk the metadata
+//                     without loading a megabyte per row.
+//
+// [ownerId+state] is the upload queue; [state+lastViewedAt] the eviction
+// order. A record's payload holds only photo ids.
+db.version(12).stores({
+  attachments: "id, recordId, [ownerId+state], [state+lastViewedAt]",
+  attachmentBytes: "[id+variant], id",
+});
+
 // Fired when another tab running newer code wants to upgrade the schema. Until
 // this tab closes the database, that upgrade is blocked and the new tab hangs on
 // an unopened database. Closing here unblocks it; this tab's own queries then

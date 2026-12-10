@@ -2,7 +2,8 @@ import crypto from "crypto";
 import { retryAfterSeconds } from "../utils/loginLimiter.js";
 import { FIELD_KEY_RE } from "../forms/formRules.js";
 import { SERVER_TIME_FORMAT } from "../sync/serverTime.js";
-import { checkAccessReason, sensitiveFieldsOf } from "./maskRules.js";
+import { MASK_KIND, checkAccessReason, sensitiveFieldsOf } from "./maskRules.js";
+import { GRANT_TTL_MS, issueGrant } from "../attachments/revealGrants.js";
 import { loadSensitiveFields } from "./sensitiveFields.js";
 import { tooManyRevealsMessage } from "./revealLimits.js";
 
@@ -52,8 +53,10 @@ export function validateRevealInput(params, body) {
  * @param {object} deps
  * @param {object} deps.db       pool-shaped: query(sql, params)
  * @param {object} deps.limiter  createRevealLimiter(), one per process
+ * @param {Buffer} [deps.grantKey]  signs photo reveal grants (config.attachments)
+ * @param {Function} [deps.now]     ms clock, for grants
  */
-export function createRevealHandler({ db, limiter }) {
+export function createRevealHandler({ db, limiter, grantKey = null, now = () => Date.now() }) {
   return async function reveal(req, res) {
     const input = validateRevealInput(req.params, req.body);
     if (input.error) return res.status(400).json({ error: input.error });
@@ -116,6 +119,22 @@ export function createRevealHandler({ db, limiter }) {
         record.serverNow,
       ]
     );
+
+    // A photo answer is a list of attachment ids, and the image routes refuse
+    // a sensitive photo to this role without proof of a reveal. So beside each
+    // id goes a short-lived grant for this user and that photo — issued here,
+    // after the log row, like the value itself.
+    const kind = sensitiveFieldsOf(byForm, record.formType).get(field);
+    if (kind === MASK_KIND.PHOTO && Array.isArray(value) && grantKey) {
+      const issuedAt = now();
+      const grants = Object.fromEntries(
+        value.map((attachmentId) => [
+          attachmentId,
+          issueGrant({ key: grantKey, userId: req.user.id, attachmentId, now: issuedAt }),
+        ])
+      );
+      return res.json({ recordId, field, value, grants, grantTtlMs: GRANT_TTL_MS, revealedAt: record.serverNow });
+    }
 
     res.json({ recordId, field, value, revealedAt: record.serverNow });
   };

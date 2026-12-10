@@ -7,8 +7,10 @@ import {
   MAX_BATCH_RECORDS,
   PUSH_OUTCOME,
   REJECT_REASON,
+  attachmentsVerdict,
   canonicalJson,
   classifyPush,
+  newAttachmentIds,
   consentWithdrawnVerdict,
   insertConsentVerdict,
   isShortCodeDuplicate,
@@ -89,6 +91,11 @@ const PUSH_STATUS = {
   // "rejected" because the client must treat them oppositely — a rejection is
   // final and must never be retried, while this row is still pending work.
   FAILED: "failed",
+  // Not a verdict either: the record waits for something the phone must send
+  // first (its photos), and is pushed again once it has. Carries `reason` and,
+  // for photos, `missing`. An older build reads an unknown status as failed
+  // and keeps the row pending, which is the right thing for it to do.
+  RETRY: "retry",
 };
 
 function rejected(id, reason, message) {
@@ -302,6 +309,45 @@ async function applyOne(conn, actor, sent, shared) {
         payload: checked.value.payload,
         payloadText: checked.value.payloadText,
       };
+    }
+
+    // Photos the record names that the server does not hold complete. Before
+    // the comparison, so no outcome — an insert, an accept or a conflict copy
+    // a supervisor may later choose — ever points at a photo that is not
+    // here. RETRY, not REJECT, when it simply has not arrived: the phone
+    // uploads it and pushes again. See attachmentsVerdict in pushRules.js.
+    const fresh = [...newAttachmentIds(incoming.definition, incoming.payload, stored?.payload ?? null).values()].flat();
+    if (fresh.length > 0) {
+      const [attachmentRows] = await conn.query(
+        `SELECT id,
+                organization_id AS organizationId,
+                uploaded_by     AS uploadedBy,
+                record_id       AS recordId,
+                field_key       AS fieldKey,
+                status
+           FROM attachments
+          WHERE id IN (?)`,
+        [fresh]
+      );
+      const photos = attachmentsVerdict({
+        actor,
+        incoming,
+        stored: stored ? { payload: stored.payload } : null,
+        rows: new Map(attachmentRows.map((row) => [row.id, row])),
+      });
+      if (photos) {
+        await conn.rollback();
+        if (photos.outcome === PUSH_OUTCOME.RETRY) {
+          return {
+            id: incoming.id,
+            status: PUSH_STATUS.RETRY,
+            reason: photos.reason,
+            message: photos.message,
+            missing: photos.missing,
+          };
+        }
+        return rejected(incoming.id, photos.reason, photos.message);
+      }
     }
 
     const verdict = classifyPush(

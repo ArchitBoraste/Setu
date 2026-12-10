@@ -41,6 +41,10 @@ import {
   toPayload,
 } from "../forms/formRules.js";
 import { isLocationAnswer } from "../forms/location.js";
+import { newUuid } from "../lib/device.js";
+import PhotoThumbs from "../photos/PhotoThumbs.jsx";
+import { discardUnsavedPhotos } from "../photos/photoStore.js";
+import { isPhotoList } from "../photos/photoRules.js";
 import { EDIT_BLOCK, editBlockReason, seesWholeOrganisation } from "./scope.js";
 import { recordMatchesSearch } from "./recordSearch.js";
 import { describeDuplicate, findLikelyDuplicates } from "../duplicates/localDuplicates.js";
@@ -95,6 +99,10 @@ function freshForm(catalog) {
     editingId: null,
     builtin: Boolean(choice.builtin),
     formId: nextFormId(),
+    // The id the new record will have, minted when the form opens rather than
+    // at save: a photo is stored as it is taken, and belongs to its record
+    // from then on (photos/photoStore.js). An edit uses the record's own id.
+    recordId: newUuid(),
     consent: null,
     // Sensitive answers read-only in an edit (masking/lockedAnswers.js):
     // key -> { value the row holds, text shown }. None on a new record.
@@ -289,6 +297,7 @@ function SurveyForm({ form, problems, onChange, onSubmit, onCancel, busy }) {
         onChange={onChange}
         disabled={busy}
         locked={lockedTexts(form.locked)}
+        recordId={editingId ?? form.recordId}
       />
 
       <button type="submit" disabled={busy}>
@@ -329,6 +338,23 @@ function LocationLines({ record, definition }) {
   return located.map((field) => (
     <span key={field.key} style={styles.location}>
       {field.label}: <AnswerValue field={field} value={record.payload[field.key]} />
+    </span>
+  ));
+}
+
+/**
+ * The record's photos, one line per photo question, as thumbnails. A masked
+ * answer ("2 photos •••") is not a list of photos, and shows nothing here: the
+ * summary line already says what is hidden.
+ */
+function PhotoLines({ record, definition }) {
+  const answered = (definition?.fields ?? []).filter(
+    (field) => field.type === "photo" && isPhotoList(record.payload?.[field.key])
+  );
+  return answered.map((field) => (
+    <span key={field.key} style={styles.location}>
+      {field.label}:{" "}
+      <PhotoThumbs ids={record.payload[field.key]} recordId={record.id} fieldKey={field.key} />
     </span>
   ));
 }
@@ -704,6 +730,7 @@ function RecordRow({
       )}
       <br />
       <LocationLines record={record} definition={definition} />
+      <PhotoLines record={record} definition={definition} />
       <Attribution record={record} />
       <br />
 
@@ -754,6 +781,12 @@ function RecordRow({
       )}
 
       <ResolutionNotice record={record} catalog={catalog} onDismiss={onDismiss} busy={busy} />
+
+      {isPending && record.syncError?.reason === "photo" && (
+        <p style={styles.muted}>
+          Not sent yet: {record.syncError.message} The record is saved on this phone.
+        </p>
+      )}
 
       {isRejected && (
         <p style={styles.muted}>
@@ -996,6 +1029,9 @@ function SyncNotice({ summary }) {
   if (summary.conflicts) parts.push(`${summary.conflicts} in conflict`);
   if (summary.rejected) parts.push(`${summary.rejected} refused`);
   if (summary.failed) parts.push(`${summary.failed} to retry`);
+  if (summary.photosUploaded) parts.push(`${summary.photosUploaded} photo${summary.photosUploaded === 1 ? "" : "s"} uploaded`);
+  if (summary.photosWaiting) parts.push(`${summary.photosWaiting} waiting for photos to upload`);
+  if (summary.photoError) parts.push(`photo uploads paused: ${summary.photoError}`);
 
   // The pull side. `received` counts rows new to this device rather than
   // everything the window returned, because "12 received" when eleven were
@@ -1246,7 +1282,32 @@ export default function CaptureScreen() {
     }
   };
 
+  // Photos taken for a form that is left without saving them (cancelled, or
+  // removed and retaken before the save) are deleted from the phone; the ones
+  // the saved record names stay. Never in the way: a failure only leaves a
+  // photo behind, which the sync's orphan sweep deletes a day later.
+  const discardPhotosOf = (current) => {
+    const recordId = current?.editingId ?? current?.recordId;
+    if (recordId) void discardUnsavedPhotos(recordId).catch((err) => console.warn("[photos] discard failed", err));
+  };
+
+  // The screen going away (auto-lock, sign-out, another screen) drops the
+  // form unsaved, so its photos go with it. Read through a ref: the cleanup
+  // must see the form as it was at unmount, not as it was at mount.
+  const formAtUnmount = useRef(form);
+  useEffect(() => {
+    formAtUnmount.current = form;
+  }, [form]);
+  useEffect(
+    () => () => {
+      const recordId = formAtUnmount.current?.editingId ?? formAtUnmount.current?.recordId;
+      if (recordId) void discardUnsavedPhotos(recordId).catch((err) => console.warn("[photos] discard failed", err));
+    },
+    []
+  );
+
   const resetForm = () => {
+    discardPhotosOf(form);
     setForm(freshForm(catalog));
     setProblems({});
     setDuplicateCheck(null);
@@ -1309,6 +1370,8 @@ export default function CaptureScreen() {
         await updateRecord(editingId, payload);
       } else {
         await createRecord({
+          // The id the photos were taken under.
+          id: form.recordId,
           formType: definition.formType,
           formVersion: definition.version,
           payload,
@@ -1351,12 +1414,14 @@ export default function CaptureScreen() {
     }
     setFormNotice(null);
     setProblems({});
+    if ((form.editingId ?? form.recordId) !== record.id) discardPhotosOf(form);
     const kinds = sensitiveFieldsOf(deviceSensitiveFields(catalog), record.formType);
     const held = lockedAnswers({ definition: choice.definition, record, sensitive: kinds, user });
     setForm({
       definition: choice.definition,
       values: toFormValues(choice.definition, record.payload),
       editingId: record.id,
+      recordId: record.id,
       builtin: choice.builtin,
       formId: nextFormId(),
       locked: new Map(

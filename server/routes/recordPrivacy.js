@@ -1,5 +1,7 @@
 import express from "express";
 import { pool } from "../db/index.js";
+import { config } from "../config/env.js";
+import { attachmentStore } from "./attachments.js";
 import { requireAuth, requireLiveRole, requireRole } from "../middleware/auth.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { createRevealLimiter } from "../masking/revealLimits.js";
@@ -39,13 +41,13 @@ const revealLimiter = createRevealLimiter();
 router.post(
   "/:id/reveal",
   requireSupervisor,
-  asyncHandler(createRevealHandler({ db: pool, limiter: revealLimiter }))
+  asyncHandler(createRevealHandler({ db: pool, limiter: revealLimiter, grantKey: config.attachments.grantKey }))
 );
 
 router.post(
   "/:id/withdraw-consent",
   requireSupervisor,
-  asyncHandler(createWithdrawHandler({ db: pool }))
+  asyncHandler(createWithdrawHandler({ db: pool, store: attachmentStore }))
 );
 
 export default router;

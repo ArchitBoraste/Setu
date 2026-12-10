@@ -69,9 +69,21 @@ export const DOWNLOAD_TIMEOUT_MS = 120_000;
 // resolves to { blob, headers } for a file download: the body read as bytes,
 // untouched, and the headers so the caller can find the file name. Errors are
 // read as JSON either way, because the server answers every refusal in JSON.
+//
+// `rawBody` sends bytes as they are (a photo chunk) instead of JSON, typed
+// application/octet-stream. `headers` adds request headers: a chunk's hash,
+// a reveal grant. Neither can replace Authorization or Content-Type.
 async function send(
   path,
-  { method = "GET", body, accessToken, responseType = "json", timeoutMs = REQUEST_TIMEOUT_MS } = {}
+  {
+    method = "GET",
+    body,
+    rawBody,
+    headers: extraHeaders,
+    accessToken,
+    responseType = "json",
+    timeoutMs = REQUEST_TIMEOUT_MS,
+  } = {}
 ) {
   // Relative /api paths only: the Vite dev proxy and production Nginx both route
   // on that prefix, and an absolute URL would bypass them.
@@ -79,8 +91,9 @@ async function send(
     throw new Error(`apiFetch expects a relative /api/ path, got "${path}"`);
   }
 
-  const headers = {};
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const headers = { ...extraHeaders };
+  if (rawBody !== undefined) headers["Content-Type"] = "application/octet-stream";
+  else if (body !== undefined) headers["Content-Type"] = "application/json";
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
 
   let response;
@@ -88,7 +101,7 @@ async function send(
     response = await fetch(path, {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: rawBody !== undefined ? rawBody : body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (error) {
@@ -233,9 +246,14 @@ function refreshAccessToken(startedWith) {
  * Pass `responseType: "blob"` (and usually `timeoutMs: DOWNLOAD_TIMEOUT_MS`) for
  * a file download; see send(). A plain <a href> cannot do this job: it cannot
  * carry the Authorization header, and it would not refresh an expired token.
+ * A photo is the same (an <img src> cannot either): it is fetched as a blob
+ * and shown from an object URL.
+ *
+ * Pass `rawBody` (bytes) instead of `body` to upload a photo chunk, and
+ * `headers` for the extra headers that needs.
  */
-export async function apiFetch(path, { method, body, auth = true, responseType, timeoutMs } = {}) {
-  const options = { method, body, responseType, timeoutMs };
+export async function apiFetch(path, { method, body, rawBody, headers, auth = true, responseType, timeoutMs } = {}) {
+  const options = { method, body, rawBody, headers, responseType, timeoutMs };
   if (!auth) return send(path, options);
 
   const stored = await getAuthRow();

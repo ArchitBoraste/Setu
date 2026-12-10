@@ -6,6 +6,7 @@ import { useFormCatalog } from "../forms/useFormCatalog.js";
 import { refreshForms } from "../sync/formSync.js";
 import CompareGrid from "../components/CompareGrid.jsx";
 import RevealField from "../masking/RevealField.jsx";
+import AnswerValue from "../forms/AnswerValue.jsx";
 import { dismissDuplicate, listDuplicates, removeDuplicate } from "./duplicateService.js";
 
 // Temporary duplicates screen, matching the rest of the app: minimal inline
@@ -127,7 +128,11 @@ function PairCard({ item, catalog, busy, onDismiss, onRemove }) {
         maskedKeys={[...new Set([...(left.maskedFields ?? []), ...(right.maskedFields ?? [])])]}
         renderCell={(side, key, field, value) => {
           const record = side === "left" ? left : right;
-          if (!(record.maskedFields ?? []).includes(key)) return undefined;
+          if (!(record.maskedFields ?? []).includes(key)) {
+            // Photos drawn, not counted: telling two households apart is
+            // what this screen is for.
+            return field?.type === "photo" ? <AnswerValue field={field} value={value} recordId={record.id} /> : undefined;
+          }
           return <RevealField recordId={record.id} fieldKey={key} field={field} value={value} />;
         }}
       />

@@ -166,6 +166,35 @@ const manifest = {
   ],
 };
 
+// The service worker's runtime routes, in the order Workbox tries them.
+// Exported for client/test/serviceWorkerRoutes.test.js, which holds that no
+// /api request, photos (/api/attachments/*) included, is answered from or
+// written to a cache: a photo there would be plaintext on disk.
+export const RUNTIME_CACHING = [
+  {
+    // /api is NetworkOnly on purpose. Do not "optimise" this into a cache.
+    // Dexie is the offline data layer, and the HTTP cache must not become a
+    // second one: a cached response would be another copy of server data
+    // that can quietly disagree with IndexedDB and with the server. It would
+    // also keep tokens, hashes and other users' data on disk outside the
+    // stores removeAccountFromDevice() wipes. When the network is down, API
+    // calls must fail with a TypeError so apiFetch reports a NetworkError
+    // and the app falls back to Dexie.
+    //
+    // Workbox writes this function into sw.js as source text, so it cannot
+    // use variables from this file. Workbox routes only match GET by
+    // default. POST/PUT/DELETE (login, logout, future sync pushes) are never
+    // intercepted, and the Cache API cannot store them anyway.
+    urlPattern: ({ url }) => url.pathname.startsWith("/api/"),
+    handler: "NetworkOnly",
+  },
+  // The chunks kept out of the precache above, one cache per family, so
+  // the charts keep the cache name supervisors' phones already hold. The
+  // charts are one script and one stylesheet; each screen is one script.
+  lazyChunkCache("setu-reporting", REPORTING_CHUNK_URL, 2),
+  lazyChunkCache("setu-screens", SCREEN_CHUNK_URL, SUPERVISOR_SCREENS.length),
+];
+
 const pwa = VitePWA({
   // "prompt", not "autoUpdate". autoUpdate activates a new service worker and
   // reloads every open tab as soon as it downloads, which would wipe a form a
@@ -193,30 +222,7 @@ const pwa = VitePWA({
     navigateFallback: "/index.html",
     navigateFallbackDenylist: [API_ROUTE],
 
-    runtimeCaching: [
-      {
-        // /api is NetworkOnly on purpose. Do not "optimise" this into a cache.
-        // Dexie is the offline data layer, and the HTTP cache must not become a
-        // second one: a cached response would be another copy of server data
-        // that can quietly disagree with IndexedDB and with the server. It would
-        // also keep tokens, hashes and other users' data on disk outside the
-        // stores removeAccountFromDevice() wipes. When the network is down, API
-        // calls must fail with a TypeError so apiFetch reports a NetworkError
-        // and the app falls back to Dexie.
-        //
-        // Workbox writes this function into sw.js as source text, so it cannot
-        // use variables from this file. Workbox routes only match GET by
-        // default. POST/PUT/DELETE (login, logout, future sync pushes) are never
-        // intercepted, and the Cache API cannot store them anyway.
-        urlPattern: ({ url }) => url.pathname.startsWith("/api/"),
-        handler: "NetworkOnly",
-      },
-      // The chunks kept out of the precache above, one cache per family, so
-      // the charts keep the cache name supervisors' phones already hold. The
-      // charts are one script and one stylesheet; each screen is one script.
-      lazyChunkCache("setu-reporting", REPORTING_CHUNK_URL, 2),
-      lazyChunkCache("setu-screens", SCREEN_CHUNK_URL, SUPERVISOR_SCREENS.length),
-    ],
+    runtimeCaching: RUNTIME_CACHING,
   },
 
   devOptions: {

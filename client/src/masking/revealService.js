@@ -12,7 +12,9 @@ import { apiFetch } from "../lib/api.js";
  * @param {string} recordId
  * @param {string} field   the field's key
  * @param {string} reason  3–200 characters, stored in the access log
- * @returns {Promise<{ recordId, field, value, revealedAt }>}
+ * @returns {Promise<{ recordId, field, value, revealedAt, grants? }>} grants,
+ *   for a photo answer: id -> a short-lived token the image routes accept
+ *   (X-Reveal-Grant) as proof of this logged reveal
  */
 export function revealField(recordId, field, reason) {
   return apiFetch(`/api/records/${encodeURIComponent(recordId)}/reveal`, {

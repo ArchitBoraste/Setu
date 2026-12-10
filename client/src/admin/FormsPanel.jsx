@@ -87,6 +87,10 @@ function describeRules(field, isFollowUp, matchRole = null) {
     if (field.maxLength !== undefined) parts.push(`at most ${field.maxLength} characters`);
     if (field.multiline) parts.push("several lines");
   }
+  if (field.type === "photo") {
+    const most = field.maxCount ?? 1;
+    parts.push(`up to ${most} photo${most === 1 ? "" : "s"}`);
+  }
   return parts.join(" · ");
 }
 
@@ -304,6 +308,24 @@ function FieldCard({
             />{" "}
             Several lines
           </label>
+        </div>
+      )}
+
+      {field.type === "photo" && (
+        <div style={{ ...local.inline, marginTop: "0.5rem" }}>
+          <label>
+            Photos allowed (1–5){" "}
+            <input
+              size={3}
+              inputMode="numeric"
+              value={field.maxCount}
+              onChange={(event) => set({ maxCount: event.target.value })}
+            />
+          </label>
+          <span style={{ fontSize: 13, opacity: 0.75 }}>
+            Taken on the phone, compressed there, and uploaded when it syncs. Mark it sensitive
+            for photos of documents or faces.
+          </span>
         </div>
       )}
 

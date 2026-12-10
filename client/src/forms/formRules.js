@@ -10,8 +10,9 @@
 // PAYLOAD VALUE RULE (extends the one documented above createRecord in
 // records/recordService.js): numbers are JSON numbers, dates are "YYYY-MM-DD",
 // text and choices are strings, yes/no is true or false, a location is
-// { lat, lng, accuracyM, capturedAt } (see forms/location.js), and an
-// unanswered field is null. Coercion happens here, where the definition says
+// { lat, lng, accuracyM, capturedAt } (see forms/location.js), a photo answer
+// is a list of photo ids (never image data: the photos are in their own
+// tables, see photos/photoStore.js), and an unanswered field is null. Coercion happens here, where the definition says
 // which field is which; the server checks the same rules again
 // (server/forms/formRules.js) and is the authority. The checks below exist so
 // a worker hears about a problem while they are still at the household, not
@@ -19,6 +20,7 @@
 
 import { BUILTIN_FORMS, HOUSEHOLD_SURVEY } from "./builtinForms.js";
 import { checkLocation, formatLocation } from "./location.js";
+import { MAX_PHOTOS_PER_FIELD, PHOTO_ID_RE, photoCountText } from "../photos/photoRules.js";
 
 // The form the capture screen collects. One form type for now; the builder
 // can version it, and other types can be published, but capture asks for this.
@@ -84,7 +86,8 @@ export function chooseDefinition({ catalog, formType = CAPTURE_FORM_TYPE, record
 // pre-ticked, because a default answer is an answer nobody gave.
 //
 // A location is the exception: there is nothing to type, so it is held as the
-// answer object the GPS produced, or "" before one has been captured.
+// answer object the GPS produced, or "" before one has been captured. So is a
+// photo answer: the list of photo ids taken, or "" while there are none.
 // ---------------------------------------------------------------------------
 
 const isPlainObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -106,6 +109,9 @@ export function toFormValues(definition, payload) {
     if (field.type === "yesno") values[field.key] = value === true ? "yes" : value === false ? "no" : "";
     // A copy, so nothing done to the form can reach the stored row's object.
     else if (field.type === "location") values[field.key] = isPlainObject(value) ? { ...value } : "";
+    // A list of ids, copied. A mask ("2 photos •••") stays the string it is;
+    // it is only ever shown read-only (masking/lockedAnswers.js).
+    else if (field.type === "photo") values[field.key] = Array.isArray(value) ? (value.length > 0 ? [...value] : "") : String(value);
     else values[field.key] = String(value);
   }
   return values;
@@ -126,6 +132,11 @@ export function toPayload(definition, values) {
       // quietly becoming "unanswered".
       payload[field.key] =
         raw === "" || raw === null || raw === undefined ? null : isPlainObject(raw) ? { ...raw } : raw;
+      continue;
+    }
+    if (field.type === "photo") {
+      // No photos is "unanswered", like any empty answer.
+      payload[field.key] = Array.isArray(raw) ? (raw.length > 0 ? [...raw] : null) : raw === "" || raw == null ? null : raw;
       continue;
     }
     const text = typeof raw === "string" ? raw.trim() : "";
@@ -156,7 +167,11 @@ export function checkAnswers(definition, payload) {
       // "Required" alone would leave a worker looking for something to type.
       if (field.required) {
         problems[field.key] =
-          field.type === "location" ? "Capture the location before saving." : "Required.";
+          field.type === "location"
+            ? "Capture the location before saving."
+            : field.type === "photo"
+              ? "Take a photo before saving."
+              : "Required.";
       }
       continue;
     }
@@ -196,6 +211,15 @@ function checkOne(field, value) {
       return typeof value === "boolean" ? null : "Choose yes or no.";
     case "location":
       return checkLocation(value);
+    case "photo": {
+      if (!Array.isArray(value) || value.some((id) => typeof id !== "string" || !PHOTO_ID_RE.test(id))) {
+        return "Take the photo again.";
+      }
+      const most = Math.min(field.maxCount ?? 1, MAX_PHOTOS_PER_FIELD);
+      if (value.length > most) return `At most ${photoCountText(most)}.`;
+      if (new Set(value).size !== value.length) return "The same photo is in twice.";
+      return null;
+    }
     default:
       return null;
   }
@@ -215,6 +239,8 @@ function checkOne(field, value) {
  */
 export function formatValue(field, value) {
   if (value === null || value === undefined || value === "") return "—";
+  // How many: the photos themselves are drawn by the screen (PhotoThumbs).
+  if (field?.type === "photo" && Array.isArray(value)) return photoCountText(value.length);
   if (typeof value === "boolean" || field?.type === "yesno") {
     return value === true ? "Yes" : value === false ? "No" : String(value);
   }
@@ -281,6 +307,7 @@ export function recordTitle(payload, definition) {
  *
  * Locations are left out, like long notes: a pair of coordinates says nothing
  * at a glance, and the list shows them on a line of their own with a map link.
+ * Photos too: the list shows their thumbnails.
  */
 export function summarise(payload, definition) {
   const title = recordTitle(payload, definition);
@@ -288,7 +315,9 @@ export function summarise(payload, definition) {
 
   const titleField = definition.fields.find((f) => f.type === "text" && !f.multiline);
   const rest = definition.fields
-    .filter((f) => f !== titleField && !(f.type === "text" && f.multiline) && f.type !== "location")
+    .filter(
+      (f) => f !== titleField && !(f.type === "text" && f.multiline) && f.type !== "location" && f.type !== "photo"
+    )
     .filter((f) => payload?.[f.key] !== null && payload?.[f.key] !== undefined && payload?.[f.key] !== "")
     .sort((a, b) => (a.type === "date" ? 0 : 1) - (b.type === "date" ? 0 : 1))
     .slice(0, 2)

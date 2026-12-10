@@ -29,7 +29,7 @@
 // ---------------------------------------------------------------------------
 
 import { REJECT_REASON } from "./pushRules.js";
-import { validatePayload } from "../forms/formRules.js";
+import { attachmentIdsOf, validatePayload } from "../forms/formRules.js";
 
 // The three decisions, matching the record_conflicts.resolution ENUM exactly.
 export const RESOLUTION = {
@@ -196,6 +196,25 @@ export function planResolution({
   const payload = validatePayload(recordDefinition, mergedPayload);
   if (payload.error) {
     return { error: payload.error };
+  }
+
+  // Photos are picked, never invented: every photo in a merge must be one of
+  // the two copies' photos for the same question. Each of those was checked
+  // as uploaded and owned when its push arrived (attachmentsVerdict), and a
+  // merge has no upload of its own; an id from anywhere else would be a photo
+  // nobody checked, or someone else's.
+  const allowed = [
+    attachmentIdsOf(recordDefinition, conflict.payload),
+    attachmentIdsOf(recordDefinition, record.payload),
+  ];
+  for (const [fieldKey, ids] of attachmentIdsOf(recordDefinition, payload.value.payload)) {
+    const known = new Set(allowed.flatMap((byField) => byField.get(fieldKey) ?? []));
+    if (ids.some((id) => !known.has(id))) {
+      return fail(
+        `field "${fieldKey}" holds a photo that is in neither version; choose photos from one of them`,
+        RESOLVE_ERROR.PAYLOAD
+      );
+    }
   }
 
   return {

@@ -215,14 +215,14 @@ function VersionCompare({ conflict, definitions }) {
               {masked.has(key) ? (
                 maskedCell(conflict, key, field, current.payload?.[key] ?? null, true)
               ) : (
-                <AnswerValue field={field} value={current.payload?.[key] ?? null} />
+                <AnswerValue field={field} value={current.payload?.[key] ?? null} recordId={conflict.recordId} />
               )}
             </span>
             <span style={tint}>
               {masked.has(key) ? (
                 maskedCell(conflict, key, field, submitted.payload?.[key] ?? null, false)
               ) : (
-                <AnswerValue field={field} value={submitted.payload?.[key] ?? null} />
+                <AnswerValue field={field} value={submitted.payload?.[key] ?? null} recordId={conflict.recordId} />
               )}
             </span>
           </Fragment>

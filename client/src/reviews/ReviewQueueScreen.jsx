@@ -456,7 +456,7 @@ function RecordReview({ recordId, catalog, onClose }) {
                     value={record.payload?.[key] ?? null}
                   />
                 ) : (
-                  <AnswerValue field={field} value={record.payload?.[key] ?? null} />
+                  <AnswerValue field={field} value={record.payload?.[key] ?? null} recordId={record.id} />
                 )}
               </span>
             </Fragment>

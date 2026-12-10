@@ -37,9 +37,20 @@ function fakeStore() {
     [WITHDRAWN, { recordId: WITHDRAWN, remarks: "phone number wrong" }],
     [KEPT, { recordId: KEPT, remarks: "ok" }],
   ]);
+  // Photos by id: one taken here and not uploaded, one viewed copy, and one
+  // of another record.
+  const photos = new Map([
+    ["p-pending", { recordId: WITHDRAWN, state: "pending" }],
+    ["p-cached", { recordId: WITHDRAWN, state: "cached" }],
+    ["p-kept", { recordId: KEPT, state: "cached" }],
+  ]);
   return {
     records,
     reviews,
+    photos,
+    deletePhotos: async (recordId) => {
+      for (const [id, photo] of photos) if (photo.recordId === recordId) photos.delete(id);
+    },
     deleteRecord: async (id) => {
       records.delete(id);
     },
@@ -55,6 +66,7 @@ describe("purgeWithdrawn", () => {
     assert.equal(await purgeWithdrawn(store, [WITHDRAWN]), 1);
     assert.equal(store.records.has(WITHDRAWN), false);
     assert.equal(store.reviews.has(WITHDRAWN), false);
+    assert.deepEqual([...store.photos.keys()], ["p-kept"], "its photos, uploaded or not, go too");
     // Nothing of it survives anywhere in what the phone keeps.
     assert.doesNotMatch(
       JSON.stringify([...store.records.values(), ...store.reviews.values()]),
@@ -112,7 +124,7 @@ describe("the sync engine purges on all three paths", () => {
       const text = body(name);
       assert.match(text, decision);
       assert.match(text, /purgeWithdrawn\(dexieWithdrawnStore\(\)/);
-      assert.match(text, /db\.transaction\("rw", db\.records, db\.reviews,/);
+      assert.match(text, /db\.transaction\("rw", db\.records, db\.reviews, db\.attachments, db\.attachmentBytes,/);
       assert.match(text, /summary\.purged \+=/);
     });
   }

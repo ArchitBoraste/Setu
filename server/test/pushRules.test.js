@@ -8,6 +8,9 @@ import {
   PUSH_OUTCOME,
   REJECT_REASON,
   RESOLVED_DEVICE_ID,
+  RETRY_REASON,
+  attachmentsVerdict,
+  newAttachmentIds,
   canonicalJson,
   classifyPush,
   isShortCodeDuplicate,
@@ -615,5 +618,81 @@ describe("isShortCodeDuplicate: which unique key a racing insert tripped", () =>
     );
     assert.equal(isShortCodeDuplicate({ code: "ER_LOCK_DEADLOCK" }), false);
     assert.equal(isShortCodeDuplicate(null), false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Photos: a record is never accepted naming a photo the server does not hold
+// ---------------------------------------------------------------------------
+
+describe("attachmentsVerdict", () => {
+  const ORG = "1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d";
+  const WORKER = "4a5b6c7d-8e9f-4a0b-8c1d-2e3f4a5b6c7d";
+  const COLLEAGUE = "8d9e0f1a-2b3c-4d5e-8f6a-7b8c9d0e1f2a";
+  const A = "7a7a7a7a-7a7a-4a7a-8a7a-7a7a7a7a7a7a";
+  const B = "7b7b7b7b-7b7b-4b7b-8b7b-7b7b7b7b7b7b";
+  const C = "7c7c7c7c-7c7c-4c7c-8c7c-7c7c7c7c7c7c";
+  const DEFINITION = {
+    formType: "survey",
+    version: 1,
+    status: "published",
+    fields: [
+      { key: "house", label: "House", type: "photo", required: false, maxCount: 3 },
+      { key: "card", label: "Card", type: "photo", required: false, maxCount: 1 },
+      { key: "name", label: "Name", type: "text", required: false },
+    ],
+  };
+  const actor = { id: WORKER, organizationId: ORG, role: "field_worker" };
+  const incoming = (payload) => ({ id: RECORD_ID, definition: DEFINITION, payload });
+  const row = (id, overrides = {}) => [
+    id,
+    { id, organizationId: ORG, uploadedBy: WORKER, recordId: RECORD_ID, fieldKey: "house", status: "complete", ...overrides },
+  ];
+  const verdict = (payload, rows, stored = null) =>
+    attachmentsVerdict({ actor, incoming: incoming(payload), stored, rows: new Map(rows) });
+
+  test("every photo complete and bound to this record and field: no objection", () => {
+    assert.equal(verdict({ house: [A, B], card: null, name: "x" }, [row(A), row(B)]), null);
+  });
+
+  test("a record without photos is not looked at", () => {
+    assert.equal(verdict({ house: null, card: null, name: "x" }, []), null);
+    assert.equal(newAttachmentIds(DEFINITION, { house: null, name: "x" }, null).size, 0);
+  });
+
+  test("a photo the server never received, or one still uploading: RETRY naming each, never REJECT", () => {
+    const result = verdict({ house: [A, B], card: [C] }, [row(A), row(C, { fieldKey: "card", status: "uploading" })]);
+    assert.equal(result.outcome, PUSH_OUTCOME.RETRY);
+    assert.equal(result.reason, RETRY_REASON.ATTACHMENTS_PENDING);
+    assert.deepEqual(result.missing.sort(), [B, C].sort());
+    assert.match(result.message, /2 photos have not finished uploading/);
+  });
+
+  test("someone else's upload, another organisation's, another record's or another field's: REJECT", () => {
+    const cases = [
+      { uploadedBy: COLLEAGUE },
+      { organizationId: "9e8d7c6b-5a49-4382-a716-05f4e3d2c1b0" },
+      { recordId: OTHER_DEVICE },
+      { fieldKey: "card" },
+    ];
+    for (const overrides of cases) {
+      const result = verdict({ house: [A] }, [row(A, overrides)]);
+      assert.equal(result.outcome, PUSH_OUTCOME.REJECT, JSON.stringify(overrides));
+      assert.equal(result.reason, REJECT_REASON.INVALID_ATTACHMENT);
+    }
+  });
+
+  test("a photo already on the stored record is kept as it is, whoever took it", () => {
+    // A colleague's photo, already accepted: this push only adds C.
+    const stored = { payload: { house: [A], card: null } };
+    assert.deepEqual([...newAttachmentIds(DEFINITION, { house: [A, C] }, stored.payload)], [["house", [C]]]);
+    assert.equal(verdict({ house: [A, C] }, [row(C)], stored), null);
+    assert.equal(verdict({ house: [A] }, [], stored), null, "a replay or an edit of other answers names nothing new");
+  });
+
+  test("a photo moved from one field to another counts as new in the field it moved to", () => {
+    const stored = { payload: { house: [A], card: null } };
+    const result = verdict({ house: null, card: [A] }, [row(A)], stored);
+    assert.equal(result.outcome, PUSH_OUTCOME.REJECT);
   });
 });

@@ -4,6 +4,7 @@
 // `fetch`. Imported FIRST by a test file, before any module that opens Dexie.
 
 import "fake-indexeddb/auto";
+import { Buffer } from "node:buffer";
 import crypto from "node:crypto";
 import Dexie from "dexie";
 
@@ -58,10 +59,91 @@ export function createFakeServer() {
     pullRecords: [],
     calls: [],
     sessions: new Map(), // accessToken -> user
+    // Photos (server/attachments/attachmentHandlers.js, in miniature):
+    // id -> { decl, ownerId, status, chunks: { full: Map(n -> bytes), thumb }, files }.
+    attachments: new Map(),
+    chunkBytes: 1024,
+    // Network trouble: `offline` makes every request fail as fetch does with
+    // no connection; `offlineAfterChunks` turns it on after that many chunks.
+    offline: false,
+    offlineAfterChunks: null,
+    chunksStored: 0,
+    // One-shot refusals, by kind: "chunkHash" (a chunk damaged on the way),
+    // "notAnImage" (complete), "rateLimited" (init).
+    refuseNext: new Set(),
   };
 
   const json = (status, body) =>
     new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+  const sha256 = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
+  const PHOTO_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  const photoIdsOf = (payload) =>
+    Object.values(payload ?? {})
+      .filter(Array.isArray)
+      .flat()
+      .filter((id) => typeof id === "string" && PHOTO_ID.test(id));
+
+  function uploadStatus(upload) {
+    const variant = (name) => {
+      const { size } = upload.decl[name];
+      const chunks = Math.max(1, Math.ceil(size / server.chunkBytes));
+      const all = Array.from({ length: chunks }, (_, n) => n);
+      const received = upload.status === "complete" ? all : all.filter((n) => upload.chunks[name].has(n));
+      return { size, chunks, received, missing: all.filter((n) => !received.includes(n)) };
+    };
+    return { id: upload.decl.id, status: upload.status, chunkBytes: server.chunkBytes, full: variant("full"), thumb: variant("thumb") };
+  }
+
+  function attachmentRoute(method, parts, user, body, rawBody, headers) {
+    const refuse = (status, reason) => json(status, { error: reason, reason });
+    if (method === "POST" && parts.length === 0) {
+      if (server.refuseNext.delete("rateLimited")) return refuse(429, "rate_limited");
+      const existing = server.attachments.get(body.id);
+      if (existing) return existing.ownerId === user.id ? json(200, uploadStatus(existing)) : refuse(409, "id_taken");
+      const upload = { decl: body, ownerId: user.id, status: "uploading", chunks: { full: new Map(), thumb: new Map() }, files: {} };
+      server.attachments.set(body.id, upload);
+      return json(201, uploadStatus(upload));
+    }
+    const upload = server.attachments.get(parts[0]);
+    if (!upload || upload.ownerId !== user.id) {
+      // Viewing is not limited to the uploader; everything else is.
+      if (!(method === "GET" && upload && (parts[1] === "full" || parts[1] === "thumb"))) return refuse(404, "not_found");
+    }
+    if (method === "GET" && parts[1] === "status") return json(200, uploadStatus(upload));
+    if (method === "PUT" && parts[2] === "chunks") {
+      const [, variant, , n] = parts;
+      if (server.refuseNext.delete("chunkHash")) return refuse(422, "chunk_hash_mismatch");
+      if (headers?.["X-Chunk-Sha256"] !== sha256(rawBody)) return refuse(422, "chunk_hash_mismatch");
+      upload.chunks[variant].set(Number(n), Buffer.from(rawBody));
+      server.chunksStored += 1;
+      if (server.offlineAfterChunks !== null && server.chunksStored >= server.offlineAfterChunks) server.offline = true;
+      return json(200, { id: upload.decl.id, variant, n: Number(n), stored: true });
+    }
+    if (method === "POST" && parts[1] === "complete") {
+      if (upload.status === "complete") return json(200, uploadStatus(upload));
+      const status = uploadStatus(upload);
+      for (const variant of ["full", "thumb"]) {
+        if (status[variant].missing.length > 0) return json(409, { reason: "missing_chunks", variant, missing: status[variant].missing });
+      }
+      if (server.refuseNext.delete("notAnImage")) return refuse(422, "not_an_image");
+      for (const variant of ["full", "thumb"]) {
+        const joined = Buffer.concat([...upload.chunks[variant].keys()].sort((a, b) => a - b).map((n) => upload.chunks[variant].get(n)));
+        if (sha256(joined) !== upload.decl[variant].sha256) {
+          upload.chunks[variant].clear();
+          return json(422, { reason: "hash_mismatch", variant, restart: true });
+        }
+        upload.files[variant] = joined;
+      }
+      upload.status = "complete";
+      return json(200, uploadStatus(upload));
+    }
+    if (method === "GET" && (parts[1] === "full" || parts[1] === "thumb")) {
+      if (upload.status !== "complete") return refuse(404, "not_found");
+      return new Response(upload.files[parts[1]], { status: 200, headers: { "Content-Type": upload.decl[parts[1]].mime } });
+    }
+    return refuse(404, "not_found");
+  }
 
   function userFor(headers) {
     const auth = headers?.Authorization ?? headers?.authorization ?? "";
@@ -74,8 +156,11 @@ export function createFakeServer() {
 
   server.fetch = async (path, init = {}) => {
     const method = init.method ?? "GET";
-    const body = init.body ? JSON.parse(init.body) : undefined;
+    // A photo chunk is raw bytes (apiFetch's rawBody); everything else JSON.
+    const rawBody = init.body instanceof Uint8Array ? init.body : undefined;
+    const body = init.body && !rawBody ? JSON.parse(init.body) : undefined;
     const url = new URL(path, "http://setu.test");
+    if (server.offline) throw new TypeError("fetch failed");
     server.calls.push({ method, path: url.pathname, query: Object.fromEntries(url.searchParams), body });
 
     if (url.pathname === "/api/auth/login") {
@@ -107,6 +192,11 @@ export function createFakeServer() {
     if (url.pathname === "/api/forms") return json(200, { forms: [] });
     if (url.pathname === "/api/devices/register") return json(200, { prefix: "K7QM" });
 
+    if (url.pathname.startsWith("/api/attachments")) {
+      const parts = url.pathname.slice("/api/attachments".length).split("/").filter(Boolean);
+      return attachmentRoute(method, parts, user, body, rawBody, init.headers);
+    }
+
     if (url.pathname === "/api/sync/push") {
       const results = body.records.map((wire) => {
         if (server.conflictIds.has(wire.id)) {
@@ -114,6 +204,14 @@ export function createFakeServer() {
           return { id: wire.id, status: "conflict", server: server.conflictCopies.get(wire.id) };
         }
         const previous = server.records.get(wire.id);
+        // Photos new to the record must be here whole (pushRules.attachmentsVerdict).
+        const had = new Set(photoIdsOf(previous?.payload));
+        const missing = photoIdsOf(wire.payload).filter(
+          (id) => !had.has(id) && server.attachments.get(id)?.status !== "complete"
+        );
+        if (missing.length > 0) {
+          return { id: wire.id, status: "retry", reason: "attachments_pending", message: "Photos have not finished uploading.", missing };
+        }
         const version = (previous?.version ?? 0) + 1;
         server.records.set(wire.id, { ...wire, version, createdBy: previous?.createdBy ?? user.id });
         return {

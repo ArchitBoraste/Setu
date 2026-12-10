@@ -1,4 +1,8 @@
 import "dotenv/config";
+import crypto from "crypto";
+import path from "path";
+import { fileURLToPath } from "url";
+import { ATTACHMENT_LIMITS } from "../attachments/attachmentRules.js";
 import {
   DEFAULT_ANALYTICS_UTC_OFFSET,
   DEFAULT_APP_TIMEZONE,
@@ -77,6 +81,43 @@ if (recoveryMasterKeyText) {
   );
 }
 
+// Where photo files are kept (attachments/attachmentStore.js). Outside the
+// database on purpose: MySQL would carry every photo in every backup and every
+// replication stream. Relative paths are read from the server folder, so the
+// default lands in server/data/attachments whatever the working directory.
+const attachmentDir = path.resolve(
+  fileURLToPath(new URL("..", import.meta.url)),
+  process.env.ATTACHMENT_DIR?.trim() || "data/attachments"
+);
+
+function positiveNumber(name, fallback) {
+  const text = process.env[name]?.trim();
+  if (!text) return fallback;
+  const value = Number(text);
+  if (!Number.isFinite(value) || value <= 0) {
+    console.error(`${name} must be a positive number, got "${text}"`);
+    process.exit(1);
+  }
+  return value;
+}
+
+const MIB = 1024 * 1024;
+const attachmentLimits = {
+  ...ATTACHMENT_LIMITS,
+  maxFullBytes: Math.round(positiveNumber("ATTACHMENT_MAX_BYTES", ATTACHMENT_LIMITS.maxFullBytes)),
+  dailyBytesPerUser: Math.round(
+    positiveNumber("ATTACHMENT_DAILY_MB_PER_USER", ATTACHMENT_LIMITS.dailyBytesPerUser / MIB) * MIB
+  ),
+};
+
+// The key photo reveal grants are signed with (attachments/revealGrants.js).
+// Derived from JWT_SECRET with its own label, so a grant is never a token and
+// a token is never a grant.
+const attachmentGrantKey = crypto
+  .createHmac("sha256", process.env.JWT_SECRET)
+  .update("setu/v1/photo-reveal-grant-key")
+  .digest();
+
 export const config = {
   port: Number(process.env.PORT) || 5000,
   db: {
@@ -94,4 +135,9 @@ export const config = {
   appTimeZone,
   analyticsUtcOffsetMinutes,
   recoveryMasterKey,
+  attachments: {
+    dir: attachmentDir,
+    limits: Object.freeze(attachmentLimits),
+    grantKey: attachmentGrantKey,
+  },
 };

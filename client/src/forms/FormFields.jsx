@@ -1,5 +1,6 @@
 import { useId } from "react";
 import LocationField from "./LocationField.jsx";
+import PhotoField from "../photos/PhotoField.jsx";
 
 // The inputs for one form definition, drawn from its fields.
 //
@@ -131,6 +132,9 @@ function LocationQuestion({ field, value, onChange, problem, disabled }) {
  * @param {boolean}  [props.disabled]
  * @param {Map}      [props.locked]    key -> text shown, for answers that are
  *                                     read-only here (masking/lockedAnswers.js)
+ * @param {string}   [props.recordId]  the record being captured or edited, which
+ *                                     its photos belong to; none in the admin's
+ *                                     preview
  */
 export default function FormFields({
   definition,
@@ -139,12 +143,26 @@ export default function FormFields({
   problems = {},
   disabled = false,
   locked = null,
+  recordId = null,
 }) {
   return definition.fields.map((field) => {
     if (locked?.has(field.key)) {
       return <LockedQuestion key={field.key} field={field} display={locked.get(field.key)} />;
     }
     const problem = problems[field.key];
+    if (field.type === "photo") {
+      return (
+        <PhotoField
+          key={field.key}
+          field={field}
+          recordId={recordId}
+          value={values?.[field.key] ?? ""}
+          onChange={(next) => onChange({ ...values, [field.key]: next })}
+          problem={problem}
+          disabled={disabled}
+        />
+      );
+    }
     if (field.type === "location") {
       return (
         <LocationQuestion

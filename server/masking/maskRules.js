@@ -32,6 +32,10 @@
 //   location  rounded to two decimals, about a kilometre: "≈ 18.52, 73.86".
 //   choice    select and yes/no: "•••". Which of a short list was picked is
 //             the whole answer, so no part of it can be shown.
+//   photo     how many, never which: "2 photos •••". The answer is a list of
+//             attachment ids, and an id is a way to ask for the image, so the
+//             ids go too. The image itself is refused to supervisors and
+//             admins until revealed (server/attachments/attachmentRules.js).
 //
 // An unanswered field stays null: "nobody answered" is not sensitive, and
 // masking it would make an empty answer look like a hidden one.
@@ -48,6 +52,7 @@ export const MASK_KIND = Object.freeze({
   DATE: "date",
   LOCATION: "location",
   CHOICE: "choice",
+  PHOTO: "photo",
 });
 
 const KIND_BY_TYPE = Object.freeze({
@@ -57,7 +62,13 @@ const KIND_BY_TYPE = Object.freeze({
   location: MASK_KIND.LOCATION,
   select: MASK_KIND.CHOICE,
   yesno: MASK_KIND.CHOICE,
+  photo: MASK_KIND.PHOTO,
 });
+
+/** "1 photo •••", "3 photos •••": a photo answer's mask. */
+export function photoMask(count) {
+  return `${count} photo${count === 1 ? "" : "s"} ${MASK}`;
+}
 
 // Why a reveal or a sensitive export was asked for. Code points, trimmed.
 export const ACCESS_REASON = Object.freeze({ min: 3, max: 200 });
@@ -163,6 +174,8 @@ export function maskValue(kind, value) {
       if (!Number.isFinite(lat) || !Number.isFinite(lng)) return MASK;
       return `≈ ${roundCoordinate(lat).toFixed(2)}, ${roundCoordinate(lng).toFixed(2)}`;
     }
+    case MASK_KIND.PHOTO:
+      return Array.isArray(value) && value.length > 0 ? photoMask(value.length) : MASK;
     default:
       // number, choice, and any kind this module does not know.
       return MASK;
@@ -176,6 +189,7 @@ const MASK_SHAPES = Object.freeze({
   [MASK_KIND.TEXT]: /^[^]•••$/u,
   [MASK_KIND.DATE]: /^\d{4}-••-••$/,
   [MASK_KIND.LOCATION]: /^≈ -?\d+\.\d{2}, -?\d+\.\d{2}$/,
+  [MASK_KIND.PHOTO]: /^[1-9]\d* photos? •••$/,
 });
 
 /**

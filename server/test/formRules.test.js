@@ -133,7 +133,7 @@ describe("validateDefinition", () => {
   });
 
   test("an unknown type is refused", () => {
-    const { error } = validateDefinition({ title: "T", fields: [{ key: "a", label: "A", type: "photo" }] });
+    const { error } = validateDefinition({ title: "T", fields: [{ key: "a", label: "A", type: "signature" }] });
     assert.equal(error.errors[0].prop, "type");
   });
 
@@ -814,5 +814,55 @@ describe("household_survey version 1 seed", () => {
     assert.ok(seeded, "seed statement not found in 006");
     assert.deepEqual(JSON.parse(seeded[1]), HOUSEHOLD_SURVEY_V1.fields);
     assert.match(sql, /'household_survey', 1, 'Household survey'/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Photo fields
+// ---------------------------------------------------------------------------
+
+describe("photo fields", () => {
+  const PHOTO_A = "7a7a7a7a-7a7a-4a7a-8a7a-7a7a7a7a7a7a";
+  const PHOTO_B = "7b7b7b7b-7b7b-4b7b-8b7b-7b7b7b7b7b7b";
+  const PHOTO_C = "7c7c7c7c-7c7c-4c7c-8c7c-7c7c7c7c7c7c";
+  const PHOTOS = definition([
+    { key: "house", label: "House", type: "photo", required: true, maxCount: 2 },
+    { key: "card", label: "Ration card", type: "photo", required: false, maxCount: 1, sensitive: true },
+  ]);
+
+  test("maxCount is 1 to 5 and defaults to 1; it may be sensitive", () => {
+    const { value, error } = validateDefinition({
+      title: "Photos",
+      fields: [
+        { key: "a", label: "A", type: "photo" },
+        { key: "b", label: "B", type: "photo", maxCount: 5, sensitive: true },
+      ],
+    });
+    assert.equal(error, undefined);
+    assert.equal(value.fields[0].maxCount, 1);
+    assert.equal(value.fields[1].maxCount, 5);
+    assert.equal(value.fields[1].sensitive, true);
+    for (const maxCount of [0, 6, 2.5, "2"]) {
+      const refused = validateDefinition({ title: "P", fields: [{ key: "a", label: "A", type: "photo", maxCount }] });
+      assert.ok(refused.error, `maxCount ${JSON.stringify(maxCount)}`);
+    }
+  });
+
+  test("an answer is a list of distinct lower-case photo ids, at most maxCount", () => {
+    assert.equal(validatePayload(PHOTOS, { house: [PHOTO_A, PHOTO_B], card: null }).error, undefined);
+    assert.equal(validatePayload(PHOTOS, { house: [PHOTO_A], card: [PHOTO_C] }).error, undefined);
+    const refused = (payload, field) => refusedFor(validatePayload(PHOTOS, payload), field);
+    refused({ house: [PHOTO_A, PHOTO_B, PHOTO_C], card: null }, "house");
+    refused({ house: [PHOTO_A, PHOTO_A], card: null }, "house");
+    refused({ house: [PHOTO_A.toUpperCase()], card: null }, "house");
+    refused({ house: ["../../etc/passwd"], card: null }, "house");
+    refused({ house: PHOTO_A, card: null }, "house");
+    refused({ house: [], card: null }, "house");
+    refused({ house: [PHOTO_A], card: [{ bytes: "..." }] }, "card");
+  });
+
+  test("a required photo field needs at least one photo", () => {
+    const result = validatePayload(PHOTOS, { house: null, card: null });
+    assert.ok(result.error);
   });
 });

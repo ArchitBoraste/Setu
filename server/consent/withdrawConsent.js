@@ -36,6 +36,12 @@ import { REDACTED_REMARKS, validateWithdrawalInput, withdrawalRefusal } from "./
 //   record_reviews       remarks -> "[redacted]". A reviewer may have written
 //                        the household's details there; the decision and when
 //                        it was made stay.
+//   attachments          every row naming the record DELETED, and the
+//                        record's folder under ATTACHMENT_DIR deleted with it
+//                        (photos, thumbnails, unfinished uploads). A photo is
+//                        not synced, so no tombstone is needed: a phone learns
+//                        of the withdrawal from the record and purges its own
+//                        photo copies with it (client/src/records/consentPurge.js).
 //
 // WHAT IS KEPT, ON PURPOSE:
 //   records.consent      the block the record was captured with (method,
@@ -101,9 +107,13 @@ const EMPTY_PAYLOAD = "{}";
  * @param {object} args.actor     { id, organizationId } from the verified token
  * @param {string} args.recordId
  * @param {string} args.reason    validated and trimmed (validateWithdrawalInput)
+ * @param {object} args.store     the photo store: deleteRecordFiles(orgId, recordId)
  * @returns {Promise<{ status: number, body: object }>}
  */
-export async function withdrawConsent(conn, { actor, recordId, reason }) {
+export async function withdrawConsent(conn, { actor, recordId, reason, store }) {
+  // Required, not defaulted: a withdrawal that forgot the photos would erase
+  // the answers and leave the pictures of the household on disk.
+  if (typeof store?.deleteRecordFiles !== "function") throw new Error("withdrawConsent needs the photo store");
   await conn.beginTransaction();
   try {
     const [[record]] = await conn.query(LOCK_SQL, [recordId]);
@@ -190,6 +200,20 @@ export async function withdrawConsent(conn, { actor, recordId, reason }) {
       [crypto.randomUUID(), record.organizationId, recordId, actor.id, record.formVersion, reason, serverNow]
     );
 
+    // The photos: rows, then the record's folder on disk — finished photos
+    // and half-finished uploads alike. The files go BEFORE the commit, not
+    // after: if deleting them fails, the withdrawal fails and is tried again,
+    // rather than succeeding with the household's photos still on disk. A
+    // commit that then fails leaves rows naming files that are already gone,
+    // and the retried withdrawal deletes those rows. A late upload for this
+    // record is refused at init (410), and one already mid-chunk finds its
+    // row gone (404).
+    const [photos] = await conn.query(
+      `DELETE FROM attachments WHERE record_id = ? AND organization_id = ?`,
+      [recordId, record.organizationId]
+    );
+    await store.deleteRecordFiles(record.organizationId, recordId);
+
     await conn.commit();
     return {
       status: 200,
@@ -198,6 +222,7 @@ export async function withdrawConsent(conn, { actor, recordId, reason }) {
         version,
         consentWithdrawnAt: serverNow,
         conflictsClosed: closed?.affectedRows ?? 0,
+        photosDeleted: photos?.affectedRows ?? 0,
       },
     };
   } catch (err) {
@@ -214,9 +239,10 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  * an argument, so it is tested without one.
  *
  * @param {object} deps
- * @param {object} deps.db  pool-shaped: getConnection()
+ * @param {object} deps.db     pool-shaped: getConnection()
+ * @param {object} deps.store  the photo store (attachments/attachmentStore.js)
  */
-export function createWithdrawHandler({ db }) {
+export function createWithdrawHandler({ db, store }) {
   return async function withdraw(req, res) {
     const { id } = req.params;
     if (!UUID_RE.test(String(id ?? ""))) return res.status(400).json({ error: "record id must be a UUID" });
@@ -229,6 +255,7 @@ export function createWithdrawHandler({ db }) {
         actor: { id: req.user.id, organizationId: req.user.organizationId },
         recordId: id,
         reason: input.value.reason,
+        store,
       });
       if (result.status === 200) {
         // Who erased which record, never what it held.

@@ -73,7 +73,26 @@ function tables() {
       { id: "rv-3", record_id: NEIGHBOUR, decision: "approved", remarks: "Fine" },
     ],
     consent_events: [],
+    attachments: [
+      { id: "a-photo", organization_id: ORG, record_id: RECORD, field_key: "house", status: "complete" },
+      { id: "a-half", organization_id: ORG, record_id: RECORD, field_key: "house", status: "uploading" },
+      { id: "a-neighbour", organization_id: ORG, record_id: NEIGHBOUR, field_key: "house", status: "complete" },
+    ],
   };
+}
+
+// The photo store: records which folders were deleted, and whether the
+// transaction had committed yet when it happened (see fakeConnection).
+function photoStore({ fail = false } = {}) {
+  const store = {
+    deleted: [],
+    connection: null,
+    async deleteRecordFiles(organizationId, recordId) {
+      if (fail) throw new Error("disk unavailable");
+      store.deleted.push({ organizationId, recordId, committedBefore: store.connection?.state.committed ?? null });
+    },
+  };
+  return store;
 }
 
 const norm = (sql) => sql.replace(/\s+/g, " ").trim();
@@ -142,6 +161,11 @@ const HANDLERS = [
     }
     return [{}];
   }],
+  [/^DELETE FROM attachments WHERE record_id = \? AND organization_id = \?$/, (work, [recordId, org]) => {
+    const before = work.attachments.length;
+    work.attachments = work.attachments.filter((row) => !(row.record_id === recordId && row.organization_id === org));
+    return [{ affectedRows: before - work.attachments.length }];
+  }],
   [/^INSERT INTO consent_events .* VALUES \(\?, \?, \?, 'withdrawn', \?, NULL, \?, NULL, \?, \?\)$/, (work, [id, org, recordId, actor, formVersion, reason, at]) => {
     work.consent_events.push({ id, organization_id: org, record_id: recordId, event: "withdrawn", actor_id: actor, form_version: formVersion, reason, occurred_at: at });
     return [{}];
@@ -189,7 +213,7 @@ describe("withdrawConsent: what is scrubbed", () => {
   test("no answer of the household remains in any table", async () => {
     const db = tables();
     const conn = fakeConnection(db);
-    const result = await withdrawConsent(conn, { actor, recordId: RECORD, reason: REASON });
+    const result = await withdrawConsent(conn, { actor, recordId: RECORD, reason: REASON, store: photoStore() });
     assert.equal(result.status, 200);
     assert.equal(conn.state.committed, 1);
 
@@ -207,7 +231,7 @@ describe("withdrawConsent: what is scrubbed", () => {
 
   test("the record becomes a withdrawn tombstone written like every server decision", async () => {
     const db = tables();
-    const result = await withdrawConsent(fakeConnection(db), { actor, recordId: RECORD, reason: REASON });
+    const result = await withdrawConsent(fakeConnection(db), { actor, recordId: RECORD, reason: REASON, store: photoStore() });
     const record = db.records.find((r) => r.id === RECORD);
     assert.deepEqual(record.payload, {});
     assert.equal(record.version, 5);
@@ -219,19 +243,19 @@ describe("withdrawConsent: what is scrubbed", () => {
     // Kept: the proof that consent was given, and the code on the card.
     assert.deepEqual(record.consent, { given: true, method: "verbal", formVersion: 2 });
     assert.equal(record.short_code, "K7QM-00042");
-    assert.deepEqual(result.body, { recordId: RECORD, version: 5, consentWithdrawnAt: NOW, conflictsClosed: 1 });
+    assert.deepEqual(result.body, { recordId: RECORD, version: 5, consentWithdrawnAt: NOW, conflictsClosed: 1, photosDeleted: 2 });
   });
 
   test("a tombstone keeps the time it was first deleted", async () => {
     const db = tables();
     db.records[0].deleted_at = "2026-11-30 08:00:00.000000";
-    await withdrawConsent(fakeConnection(db), { actor, recordId: RECORD, reason: REASON });
+    await withdrawConsent(fakeConnection(db), { actor, recordId: RECORD, reason: REASON, store: photoStore() });
     assert.equal(db.records[0].deleted_at, "2026-11-30 08:00:00.000000");
   });
 
   test("open conflicts are closed as kept_server; every copy of the answers in them is emptied", async () => {
     const db = tables();
-    await withdrawConsent(fakeConnection(db), { actor, recordId: RECORD, reason: REASON });
+    await withdrawConsent(fakeConnection(db), { actor, recordId: RECORD, reason: REASON, store: photoStore() });
     const [open, done] = db.record_conflicts;
     assert.deepEqual([open.status, open.resolution, open.resolved_by, open.resolved_at], ["resolved", "kept_server", SUPERVISOR, NOW]);
     assert.deepEqual(open.payload, {});
@@ -244,7 +268,7 @@ describe("withdrawConsent: what is scrubbed", () => {
 
   test("match keys are blanked at the new version, so a late detection cannot restore them", async () => {
     const db = tables();
-    await withdrawConsent(fakeConnection(db), { actor, recordId: RECORD, reason: REASON });
+    await withdrawConsent(fakeConnection(db), { actor, recordId: RECORD, reason: REASON, store: photoStore() });
     const keys = db.record_match_keys.find((r) => r.record_id === RECORD);
     assert.deepEqual(
       [keys.live, keys.name_norm, keys.phone_norm, keys.lat, keys.lng, keys.record_version],
@@ -255,7 +279,7 @@ describe("withdrawConsent: what is scrubbed", () => {
   test("a record that never had match keys gets a blank row at the new version", async () => {
     const db = tables();
     db.record_match_keys = db.record_match_keys.filter((r) => r.record_id !== RECORD);
-    await withdrawConsent(fakeConnection(db), { actor, recordId: RECORD, reason: REASON });
+    await withdrawConsent(fakeConnection(db), { actor, recordId: RECORD, reason: REASON, store: photoStore() });
     const keys = db.record_match_keys.find((r) => r.record_id === RECORD);
     assert.equal(keys.record_version, 5);
     assert.equal(keys.phone_norm, null);
@@ -263,14 +287,14 @@ describe("withdrawConsent: what is scrubbed", () => {
 
   test("review remarks are redacted; the decisions stay", async () => {
     const db = tables();
-    await withdrawConsent(fakeConnection(db), { actor, recordId: RECORD, reason: REASON });
+    await withdrawConsent(fakeConnection(db), { actor, recordId: RECORD, reason: REASON, store: photoStore() });
     const mine = db.record_reviews.filter((r) => r.record_id === RECORD);
     assert.deepEqual(mine.map((r) => [r.decision, r.remarks]), [["rejected", REDACTED_REMARKS], ["approved", null]]);
   });
 
   test("a withdrawn event is recorded with the reason, by the server's clock", async () => {
     const db = tables();
-    await withdrawConsent(fakeConnection(db), { actor, recordId: RECORD, reason: REASON });
+    await withdrawConsent(fakeConnection(db), { actor, recordId: RECORD, reason: REASON, store: photoStore() });
     assert.deepEqual(db.consent_events.map((e) => [e.event, e.record_id, e.actor_id, e.form_version, e.reason, e.occurred_at]), [
       ["withdrawn", RECORD, SUPERVISOR, 2, REASON, NOW],
     ]);
@@ -279,7 +303,7 @@ describe("withdrawConsent: what is scrubbed", () => {
   test("the other household is untouched, including its copy kept in a flag", async () => {
     const before = tables();
     const db = tables();
-    await withdrawConsent(fakeConnection(db), { actor, recordId: RECORD, reason: REASON });
+    await withdrawConsent(fakeConnection(db), { actor, recordId: RECORD, reason: REASON, store: photoStore() });
     assert.deepEqual(db.records[1], before.records[1]);
     assert.deepEqual(db.record_conflicts[2], before.record_conflicts[2]);
     assert.deepEqual(db.record_match_keys[1], before.record_match_keys[1]);
@@ -291,8 +315,57 @@ describe("withdrawConsent: what is scrubbed", () => {
 
   test("the record is locked first, as every writer of it locks it", async () => {
     const conn = fakeConnection(tables());
-    await withdrawConsent(conn, { actor, recordId: RECORD, reason: REASON });
+    await withdrawConsent(conn, { actor, recordId: RECORD, reason: REASON, store: photoStore() });
     assert.match(conn.state.statements[0], /FROM records WHERE id = \? FOR UPDATE$/);
+  });
+});
+
+describe("withdrawConsent: photos", () => {
+  test("every photo row of the record is deleted, finished or not; the neighbour's stay", async () => {
+    const db = tables();
+    const result = await withdrawConsent(fakeConnection(db), { actor, recordId: RECORD, reason: REASON, store: photoStore() });
+    assert.equal(result.body.photosDeleted, 2);
+    assert.deepEqual(db.attachments.map((row) => row.id), ["a-neighbour"]);
+  });
+
+  test("the record's photo folder is deleted, before the commit", async () => {
+    const db = tables();
+    const conn = fakeConnection(db);
+    const store = photoStore();
+    store.connection = conn;
+    await withdrawConsent(conn, { actor, recordId: RECORD, reason: REASON, store });
+    assert.deepEqual(store.deleted, [{ organizationId: ORG, recordId: RECORD, committedBefore: 0 }]);
+    assert.equal(conn.state.committed, 1);
+  });
+
+  test("files that cannot be deleted fail the withdrawal, and nothing is erased", async () => {
+    const db = tables();
+    const before = structuredClone(db);
+    const conn = fakeConnection(db);
+    await assert.rejects(
+      withdrawConsent(conn, { actor, recordId: RECORD, reason: REASON, store: photoStore({ fail: true }) }),
+      /disk unavailable/
+    );
+    assert.equal(conn.state.rolledBack, 1);
+    assert.deepEqual(db, before);
+  });
+
+  test("no withdrawal runs without the photo store", async () => {
+    await assert.rejects(
+      withdrawConsent(fakeConnection(tables()), { actor, recordId: RECORD, reason: REASON }),
+      /photo store/
+    );
+  });
+
+  test("a refused withdrawal deletes no files", async () => {
+    const store = photoStore();
+    await withdrawConsent(fakeConnection(tables()), {
+      actor: { ...actor, organizationId: OTHER_ORG },
+      recordId: RECORD,
+      reason: REASON,
+      store,
+    });
+    assert.deepEqual(store.deleted, []);
   });
 });
 
@@ -301,7 +374,7 @@ describe("withdrawConsent: refusals", () => {
     const db = tables();
     const before = structuredClone(db);
     const conn = fakeConnection(db);
-    const result = await withdrawConsent(conn, { actor: { ...actor, organizationId: OTHER_ORG }, recordId: RECORD, reason: REASON });
+    const result = await withdrawConsent(conn, { actor: { ...actor, organizationId: OTHER_ORG }, recordId: RECORD, reason: REASON, store: photoStore() });
     assert.equal(result.status, 404);
     assert.equal(conn.state.rolledBack, 1);
     assert.deepEqual(db, before);
@@ -309,8 +382,8 @@ describe("withdrawConsent: refusals", () => {
 
   test("withdrawing twice is 409", async () => {
     const db = tables();
-    await withdrawConsent(fakeConnection(db), { actor, recordId: RECORD, reason: REASON });
-    const again = await withdrawConsent(fakeConnection(db), { actor, recordId: RECORD, reason: REASON });
+    await withdrawConsent(fakeConnection(db), { actor, recordId: RECORD, reason: REASON, store: photoStore() });
+    const again = await withdrawConsent(fakeConnection(db), { actor, recordId: RECORD, reason: REASON, store: photoStore() });
     assert.deepEqual([again.status, again.body.reason], [409, "already_withdrawn"]);
     assert.equal(db.consent_events.length, 1);
   });
@@ -324,7 +397,7 @@ describe("withdrawConsent: refusals", () => {
       if (norm(sql).startsWith("UPDATE record_reviews")) throw new Error("lock wait timeout");
       return query(sql, params);
     };
-    await assert.rejects(withdrawConsent(conn, { actor, recordId: RECORD, reason: REASON }), /lock wait timeout/);
+    await assert.rejects(withdrawConsent(conn, { actor, recordId: RECORD, reason: REASON, store: photoStore() }), /lock wait timeout/);
     assert.equal(conn.state.rolledBack, 1);
     assert.deepEqual(db, before);
   });
@@ -347,14 +420,14 @@ describe("createWithdrawHandler", () => {
 
   test("a reason is required, and checked before a connection is taken", async () => {
     let connections = 0;
-    const handler = createWithdrawHandler({ db: { getConnection: async () => (connections += 1) } });
+    const handler = createWithdrawHandler({ db: { getConnection: async () => (connections += 1) }, store: photoStore() });
     for (const body of [{}, { reason: "no" }, { reason: 7 }]) {
       const res = response();
       await handler(req(body), res);
       assert.equal(res.statusCode, 400, JSON.stringify(body));
     }
     const bad = response();
-    await handler(req({ reason: REASON }, "nope"), bad);
+    await handler(req({ reason: REASON, store: photoStore() }, "nope"), bad);
     assert.equal(bad.statusCode, 400);
     assert.equal(connections, 0);
   });
@@ -362,7 +435,7 @@ describe("createWithdrawHandler", () => {
   test("withdraws as the verified caller and releases the connection", async () => {
     const db = tables();
     const conn = fakeConnection(db);
-    const handler = createWithdrawHandler({ db: { getConnection: async () => conn } });
+    const handler = createWithdrawHandler({ db: { getConnection: async () => conn }, store: photoStore() });
     const res = response();
     const log = console.log;
     console.log = () => {};

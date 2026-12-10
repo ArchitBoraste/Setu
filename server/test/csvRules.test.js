@@ -427,3 +427,29 @@ describe("short code column", () => {
     assert.equal(flattenRecord(missing, columns, KOLKATA)[0], null);
   });
 });
+
+
+describe("photo fields in the export", () => {
+  const P = "7a7a7a7a-7a7a-4a7a-8a7a-7a7a7a7a7a7a";
+  const Q = "7b7b7b7b-7b7b-4b7b-8b7b-7b7b7b7b7b7b";
+  const PHOTO_FORM = { version: 1, fields: [field("house", "House", "photo", { maxCount: 3 }), field("card", "Card", "photo", { sensitive: true })] };
+
+  test("a photo column holds how many photos were taken, never ids or image data", () => {
+    const columns = buildColumns([PHOTO_FORM]);
+    const headers = columns.map((c) => c.header);
+    assert.ok(headers.includes("House (photos)"));
+    const cells = cellsByHeader({ ...BASE, formVersion: 1, payload: { house: [P, Q], card: null } }, columns);
+    assert.equal(cells["House (photos)"], 2);
+    assert.equal(cells["Card (photos)"], null);
+    const line = csvRow(flattenRecord({ ...BASE, formVersion: 1, payload: { house: [P, Q], card: [P] } }, columns, KOLKATA));
+    assert.equal(line.includes(P), false);
+  });
+
+  test("a sensitive photo column is still a count, unmasked: a number of photos says nothing about the household", () => {
+    const columns = buildColumns([PHOTO_FORM], { sensitive: new Map([["card", "photo"]]) });
+    const card = columns.find((c) => c.key === "card");
+    assert.equal(card.header, "Card (photos)");
+    const cells = cellsByHeader({ ...BASE, formVersion: 1, payload: { house: null, card: [P] } }, columns);
+    assert.equal(cells["Card (photos)"], 1);
+  });
+});

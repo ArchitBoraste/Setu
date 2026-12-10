@@ -10,6 +10,7 @@ import { canSeeRecord } from "./scopeRules.js";
 import {
   FORM_TYPE_RE,
   PAYLOAD_ERROR,
+  attachmentIdsOf,
   definitionKey,
   validatePayload,
 } from "../forms/formRules.js";
@@ -71,6 +72,18 @@ export const PUSH_OUTCOME = {
   REPLAY: "replay",
   CONFLICT: "conflict",
   REJECT: "reject",
+  // Not a verdict on the record: something it depends on is not here YET. The
+  // record is not written, and the phone does what the reason says and pushes
+  // it again (in the same sync, or the next). Never final, unlike REJECT.
+  RETRY: "retry",
+};
+
+// Why a push was answered RETRY.
+export const RETRY_REASON = {
+  // The record names a photo the server does not hold complete: never
+  // uploaded, interrupted, or swept after 24 hours. The phone uploads the
+  // photos listed in `missing` and pushes the record again.
+  ATTACHMENTS_PENDING: "attachments_pending",
 };
 
 // Reason codes, not sentences. The client shows these to a worker and may one
@@ -107,6 +120,10 @@ export const REJECT_REASON = {
   // back (masking/syncMasking.js); an insert has no stored answer, and a mask
   // is never written. Final: the phone cannot recover the hidden answer.
   SENSITIVE_MASKED: "sensitive_masked",
+  // The record names a photo that is not this record's to name: uploaded in
+  // another organisation, by another user, for another record or question.
+  // Final: no upload by this phone makes someone else's photo its own.
+  INVALID_ATTACHMENT: "invalid_attachment",
 };
 
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -571,4 +588,94 @@ export function consentWithdrawnVerdict(actor, stored) {
     reason: REJECT_REASON.CONSENT_WITHDRAWN,
     message: "The household withdrew consent and this record was erased. It has been removed from this phone.",
   };
+}
+
+// ---------------------------------------------------------------------------
+// Photos
+//
+// A payload names photos by attachment id; the bytes were uploaded before the
+// push (routes/attachments.js). THE SERVER NEVER ACCEPTS A RECORD NAMING A
+// PHOTO IT DOES NOT HOLD, whatever the outcome would otherwise be: an insert,
+// an accept, and a conflict too, because the copy a conflict files is one a
+// supervisor may choose, and choosing it must not produce a record pointing at
+// nothing.
+//
+// Only photos NEW to the record are judged. A photo the stored record already
+// names was judged when it was added, and may have been uploaded by a
+// colleague: two workers sharing an area edit the same household, and the
+// second must be able to change its name without re-uploading the first's
+// photos. A new photo must be:
+//
+//   complete         uploaded whole and checked (status 'complete')
+//   this org's       organization_id is the pusher's
+//   the pusher's     uploaded_by is the pusher: a photo is added by whoever
+//                    took it, so nobody can attach another user's upload
+//   this record's    record_id and field_key are this record and the question
+//                    naming it, fixed at init
+//
+// Missing or incomplete is RETRY attachments_pending: the phone has the bytes
+// and uploads them. Anything else is REJECT invalid_attachment, final: no
+// upload by this phone makes another user's photo its own.
+// ---------------------------------------------------------------------------
+
+/**
+ * @param {object} args
+ * @param {object} args.actor        { id, organizationId }
+ * @param {object} args.incoming     { id, definition, payload } — the payload
+ *                                   after masked answers were put back
+ * @param {object|null} args.stored  { payload } as locked, null for an insert
+ * @param {Map}    args.rows         attachment id -> { organizationId,
+ *                                   uploadedBy, recordId, fieldKey, status },
+ *                                   for every id newAttachmentIds returned
+ * @returns {null | { outcome, reason, message, missing? }}  null: go on
+ */
+export function attachmentsVerdict({ actor, incoming, stored, rows }) {
+  const missing = [];
+  for (const [fieldKey, ids] of newAttachmentIds(incoming.definition, incoming.payload, stored?.payload ?? null)) {
+    for (const id of ids) {
+      const row = rows.get(id);
+      if (!row) {
+        missing.push(id);
+        continue;
+      }
+      if (
+        row.organizationId !== actor.organizationId ||
+        row.uploadedBy !== actor.id ||
+        row.recordId !== incoming.id ||
+        row.fieldKey !== fieldKey
+      ) {
+        return {
+          outcome: PUSH_OUTCOME.REJECT,
+          reason: REJECT_REASON.INVALID_ATTACHMENT,
+          message: `A photo in field "${fieldKey}" does not belong to this record. Retake it and save again.`,
+        };
+      }
+      if (row.status !== "complete") missing.push(id);
+    }
+  }
+  if (missing.length === 0) return null;
+  return {
+    outcome: PUSH_OUTCOME.RETRY,
+    reason: RETRY_REASON.ATTACHMENTS_PENDING,
+    message: `${missing.length} photo${missing.length === 1 ? " has" : "s have"} not finished uploading.`,
+    missing,
+  };
+}
+
+/**
+ * The photos a payload names that the stored copy does not, by field:
+ * Map(fieldKey -> ids). Compared per field, so a photo moved to another
+ * question counts as new there (and is refused: it was bound to the first).
+ * The stored payload is read with the incoming record's definition, which is
+ * safe because a key keeps its type in every version (checkKeyStability).
+ */
+export function newAttachmentIds(definition, payload, storedPayload) {
+  const before = attachmentIdsOf(definition, storedPayload);
+  const fresh = new Map();
+  for (const [fieldKey, ids] of attachmentIdsOf(definition, payload)) {
+    const had = new Set(before.get(fieldKey) ?? []);
+    const added = ids.filter((id) => !had.has(id));
+    if (added.length > 0) fresh.set(fieldKey, added);
+  }
+  return fresh;
 }

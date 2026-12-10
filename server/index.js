@@ -12,6 +12,8 @@ import dashboardRoutes from "./routes/dashboard.js";
 import exportRoutes from "./routes/export.js";
 import { recordReviewRoutes, reviewQueueRoutes } from "./routes/reviews.js";
 import recordPrivacyRoutes from "./routes/recordPrivacy.js";
+import attachmentRoutes, { attachmentStore } from "./routes/attachments.js";
+import { startAttachmentSweeper } from "./attachments/cleanup.js";
 
 // Last-resort visibility. `node --watch` clears the terminal when it restarts
 // a crashed process, so without these a fatal error can scroll away before it
@@ -111,6 +113,10 @@ app.use("/api/reviews", reviewQueueRoutes);
 // Removing writes a tombstone the way a conflict resolution writes its
 // version; finding pairs happens after a push has answered (routes/sync.js).
 app.use("/api/duplicates", duplicateRoutes);
+// Photos: uploaded in chunks before the records naming them are pushed, and
+// viewed under the same scope as their records. Every signed-in user; the
+// rules are in attachments/attachmentRules.js.
+app.use("/api/attachments", attachmentRoutes);
 
 // 404 handler — anything not matched above
 app.use((req, res) => {
@@ -137,4 +143,6 @@ app.use((err, req, res, next) => {
 
 app.listen(PORT, () => {
   console.log(`Setu server running on http://localhost:${PORT}`);
+  // Uploads nobody finished, deleted after 24 hours (attachments/cleanup.js).
+  startAttachmentSweeper({ db: pool, store: attachmentStore });
 });

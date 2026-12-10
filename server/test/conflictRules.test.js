@@ -276,3 +276,39 @@ describe("deletedAtAfter", () => {
     assert.equal(deletedAtAfter(liveEdit.value.write.existence, FIRST_DELETED_AT, RESOLVED_NOW), null);
   });
 });
+
+
+describe("planResolution: photos in a merge", () => {
+  const P = "7a7a7a7a-7a7a-4a7a-8a7a-7a7a7a7a7a7a";
+  const Q = "7b7b7b7b-7b7b-4b7b-8b7b-7b7b7b7b7b7b";
+  const R = "7c7c7c7c-7c7c-4c7c-8c7c-7c7c7c7c7c7c";
+  const PHOTO_ROW = {
+    formType: "photo_form",
+    version: 1,
+    status: "published",
+    fields: [
+      { key: "house", label: "House", type: "photo", required: false, maxCount: 2 },
+      { key: "card", label: "Card", type: "photo", required: false, maxCount: 1 },
+    ],
+  };
+  const merge = (mergedPayload) =>
+    planResolution({
+      resolution: RESOLUTION.MERGED,
+      conflict: { formType: "photo_form", formVersion: 1, payload: { house: [Q], card: null }, submittedDeleted: 0 },
+      record: { formType: "photo_form", formVersion: 1, version: 2, payload: { house: [P], card: [R] } },
+      mergedPayload,
+      recordDefinition: PHOTO_ROW,
+    });
+
+  test("photos taken from either copy, in the field they were in, may be merged", () => {
+    assert.ok(merge({ house: [P, Q], card: [R] }).value);
+    assert.ok(merge({ house: [Q], card: null }).value);
+  });
+
+  test("a photo in neither copy, or moved to another field, is refused", () => {
+    const stranger = merge({ house: ["7d7d7d7d-7d7d-4d7d-8d7d-7d7d7d7d7d7d"], card: null });
+    assert.equal(stranger.error?.reason, RESOLVE_ERROR.PAYLOAD);
+    const moved = merge({ house: [P], card: [Q] });
+    assert.equal(moved.error?.reason, RESOLVE_ERROR.PAYLOAD);
+  });
+});

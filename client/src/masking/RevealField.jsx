@@ -10,7 +10,8 @@ import { revealField } from "./revealService.js";
 // for it with a reason, and the server logs that request before it answers
 // (POST /api/records/:id/reveal). What comes back is shown here only, held in
 // this component's state, and forgotten when the screen closes. Nothing is
-// written to IndexedDB.
+// written to IndexedDB: a revealed photo is fetched with its grant and shown
+// from memory, never kept (photos/photoFetch.js).
 
 const styles = {
   masked: { color: "#666", letterSpacing: "0.05em" },
@@ -55,7 +56,7 @@ export default function RevealField({ recordId, fieldKey, field, value, canRevea
     return (
       <span>
         <span style={styles.revealed}>
-          <AnswerValue field={field} value={revealed.value} />
+          <AnswerValue field={field} value={revealed.value} recordId={recordId} grants={revealed.grants} />
         </span>{" "}
         <button type="button" style={styles.small} onClick={() => setRevealed(null)}>
           Hide
@@ -73,7 +74,9 @@ export default function RevealField({ recordId, fieldKey, field, value, canRevea
     setError(null);
     try {
       const answer = await revealField(recordId, fieldKey, reason.trim());
-      setRevealed({ value: answer.value });
+      // A photo answer comes with a short-lived grant per photo: the image
+      // routes refuse a sensitive photo to this role without one.
+      setRevealed({ value: answer.value, grants: answer.grants ?? null });
       setAsking(false);
       setReason("");
     } catch (err) {

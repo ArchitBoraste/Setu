@@ -2,6 +2,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRevealHandler, validateRevealInput } from "../masking/reveal.js";
+import { GRANT_TTL_MS, verifyGrant } from "../attachments/revealGrants.js";
 import {
   REVEAL_LIMITS,
   beginReveal,
@@ -19,6 +20,8 @@ const ORG = "1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d";
 const SUPERVISOR = "5b6c7d8e-9fa0-4b1c-8d2e-3f4a5b6c7d8e";
 const RECORD_ID = "3d2c1b0a-9f8e-4d7c-b6a5-4f3e2d1c0b9a";
 const NOW = "2026-12-10 11:00:00.123000";
+const PHOTO_A = "7a7a7a7a-7a7a-4a7a-8a7a-7a7a7a7a7a7a";
+const PHOTO_B = "7b7b7b7b-7b7b-4b7b-8b7b-7b7b7b7b7b7b";
 
 const DEFINITIONS = [
   {
@@ -28,6 +31,7 @@ const DEFINITIONS = [
     fields: [
       { key: "mobile", type: "text", sensitive: true },
       { key: "members", type: "number" },
+      { key: "card", type: "photo", maxCount: 2, sensitive: true },
     ],
   },
 ];
@@ -58,7 +62,7 @@ function defaultRecord(overrides = {}) {
   return {
     id: RECORD_ID,
     formType: "survey",
-    payload: { mobile: "9876543210", members: 5 },
+    payload: { mobile: "9876543210", members: 5, card: [PHOTO_A, PHOTO_B] },
     consentWithdrawnAt: null,
     serverNow: NOW,
     ...overrides,
@@ -256,5 +260,41 @@ describe("reveal is for supervisors and admins, re-checked live", () => {
     assert.equal(/router\.use\(/.test(source.replace(/\/\/.*$/gm, "")), false);
     const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
     assert.match(index, /app\.use\("\/api\/records", recordPrivacyRoutes\)/);
+  });
+});
+
+
+describe("revealing a sensitive photo", () => {
+  const KEY = Buffer.alloc(32, 9);
+  async function revealPhotos({ failOn } = {}) {
+    const db = fakeDb({ failOn });
+    const reveal = createRevealHandler({ db, limiter: createRevealLimiter({ now: () => 0 }), grantKey: KEY, now: () => 5_000 });
+    const res = fakeResponse(db.events);
+    await reveal(request({ field: "card", reason: REASON }), res).catch((error) => (res.error = error));
+    return { db, res };
+  }
+
+  test("logs the reveal, then answers the photo ids, each with a grant for this user and that photo", async () => {
+    const { db, res } = await revealPhotos();
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.body.value, [PHOTO_A, PHOTO_B]);
+    assert.equal(res.body.grantTtlMs, GRANT_TTL_MS);
+    assert.deepEqual(Object.keys(res.body.grants).sort(), [PHOTO_A, PHOTO_B]);
+    for (const id of [PHOTO_A, PHOTO_B]) {
+      const token = res.body.grants[id];
+      assert.equal(verifyGrant({ key: KEY, token, userId: SUPERVISOR, attachmentId: id, now: 5_001 }), true);
+      assert.equal(verifyGrant({ key: KEY, token, userId: "someone-else", attachmentId: id, now: 5_001 }), false);
+      assert.equal(verifyGrant({ key: KEY, token, userId: SUPERVISOR, attachmentId: id, now: 5_000 + GRANT_TTL_MS + 1 }), false);
+    }
+    assert.equal(verifyGrant({ key: KEY, token: res.body.grants[PHOTO_A], userId: SUPERVISOR, attachmentId: PHOTO_B, now: 5_001 }), false);
+    const insert = db.calls.find((c) => c.sql.includes("INSERT INTO sensitive_access_log"));
+    assert.equal(insert.params[4], "card", "the log names the field, never the photo");
+    assert.deepEqual(db.events, ["logged", "answered"]);
+  });
+
+  test("no log row, no grant", async () => {
+    const { res } = await revealPhotos({ failOn: "INSERT INTO sensitive_access_log" });
+    assert.ok(res.error);
+    assert.equal(res.body, undefined);
   });
 });

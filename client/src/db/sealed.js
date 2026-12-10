@@ -1,6 +1,6 @@
 import Dexie from "dexie";
 import { db } from "./index.js";
-import { isEnvelope, open, seal } from "../crypto/cipher.js";
+import { isBinaryEnvelope, isEnvelope, open, openBinary, seal, sealBinary } from "../crypto/cipher.js";
 import { cacheGet, cachePut, currentSession, requireSession } from "../crypto/keySession.js";
 import { SYNC_STATE } from "../records/syncState.js";
 
@@ -38,6 +38,8 @@ export const SEALED_FIELDS = Object.freeze({
   ]),
   reviews: Object.freeze(["remarks", "reviewedByName"]),
   authCache: Object.freeze(["accessToken", "refreshToken"]),
+  // A photo file, full or thumbnail, as a binary envelope (cipher.sealBinary).
+  attachmentBytes: Object.freeze(["bytes"]),
 });
 
 // Everything else a stored row holds. Nothing personal may be on this list:
@@ -65,6 +67,26 @@ export const PLAIN_FIELDS = Object.freeze({
     "sealedWith",
   ]),
   reviews: Object.freeze(["recordId", "reviewId", "recordVersion", "decision", "reviewedById", "reviewedAt", "sealedWith"]),
+  // Photo metadata: which photo, whose record and field, sizes and upload
+  // progress. What the photo shows is only ever in attachmentBytes, sealed.
+  attachments: Object.freeze([
+    "id",
+    "recordId",
+    "fieldKey",
+    "ownerId",
+    "state",
+    "mime",
+    "fullSize",
+    "thumbSize",
+    "hasFull",
+    "hasThumb",
+    "progress", // { full, thumb }: chunks the server confirmed, a count each
+    "error", // a reason code from the server ("not_an_image"), never a message
+    "createdAt",
+    "lastViewedAt",
+    "sealedWith",
+  ]),
+  attachmentBytes: Object.freeze(["id", "variant", "sealedWith"]),
 });
 
 const aad = (table, id, field) => `setu:${table}:${id}:${field}`;
@@ -221,6 +243,43 @@ export async function openReview(review) {
     return { ...review, ...opened };
   } catch (error) {
     console.error("[sealed] review could not be opened", review.recordId, error);
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Photos
+// ---------------------------------------------------------------------------
+//
+// The bytes of a photo, sealed whole: one binary envelope per file. The
+// additional data names the photo and the file ("bytes" for the full image,
+// "thumb" for the thumbnail), so neither can be passed off as another photo
+// or as the other file. Not put in the opened-value cache: a megabyte per
+// photo would stay in memory until the lock, and a screen holds the object
+// URL it made anyway.
+
+const photoAad = (id, variant) => aad("attachments", id, variant === "full" ? "bytes" : "thumb");
+
+/** A row for attachmentBytes: { id, variant, bytes: envelope, sealedWith }. */
+export async function sealPhotoFile(id, variant, bytes) {
+  if (variant !== "full" && variant !== "thumb") throw new Error("Not a photo file");
+  const session = requireSession();
+  const envelope = await inTransaction(sealBinary(session.key, bytes, photoAad(id, variant)));
+  return { id, variant, bytes: envelope, sealedWith: session.keyId };
+}
+
+/**
+ * The bytes of one attachmentBytes row, or null when this user cannot open
+ * it: sealed for someone else, or damaged.
+ */
+export async function openPhotoFile(row) {
+  if (!row || !isBinaryEnvelope(row.bytes)) return null;
+  const session = requireSession();
+  if (!isReadable(row, session)) return null;
+  try {
+    return await inTransaction(openBinary(session.key, row.bytes, photoAad(row.id, row.variant)));
+  } catch (error) {
+    console.error("[sealed] photo could not be opened", row.id, row.variant, error);
     return null;
   }
 }

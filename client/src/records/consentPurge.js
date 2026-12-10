@@ -1,4 +1,5 @@
 import { db } from "../db/index.js";
+import { deletePhotosOfRecords } from "../photos/photoStore.js";
 
 // A household withdrew consent: this device deletes everything it holds about
 // the record.
@@ -11,7 +12,9 @@ import { db } from "../db/index.js";
 // edit would keep the answers on this phone; pushing it would be refused,
 // consent_withdrawn, whatever its base. So it goes: the row, its payload, its
 // unsent edits, the conflict copy beside it (serverConflict), the copy a
-// resolution notice kept (resolvedNotice), and the supervisor's review.
+// resolution notice kept (resolvedNotice), the supervisor's review, and every
+// photo of it the phone holds: taken here and not yet uploaded, or a viewed
+// copy (the server has deleted its files too).
 //
 // Three ways a phone learns of it, and all three end here:
 //   - a push for the record is answered REJECTED consent_withdrawn;
@@ -39,8 +42,8 @@ export function isWithdrawnPushResult(result) {
 /**
  * Deletes this device's copies of the given records.
  *
- * @param {object} store  the two deletes, inside the caller's transaction:
- *        { deleteRecord(id), deleteReview(recordId) }
+ * @param {object} store  the deletes, inside the caller's transaction:
+ *        { deleteRecord(id), deleteReview(recordId), deletePhotos(recordId) }
  * @param {Iterable<string>} recordIds
  * @returns {Promise<number>} how many distinct ids were purged
  */
@@ -49,17 +52,20 @@ export async function purgeWithdrawn(store, recordIds) {
   for (const id of ids) {
     await store.deleteRecord(id);
     await store.deleteReview(id);
+    await store.deletePhotos(id);
   }
   return ids.size;
 }
 
 /**
- * The store over IndexedDB. The caller's transaction must hold db.records and
- * db.reviews, so the record and its review go together or not at all.
+ * The store over IndexedDB. The caller's transaction must hold db.records,
+ * db.reviews, db.attachments and db.attachmentBytes, so the record, its review
+ * and its photos go together or not at all.
  */
 export function dexieWithdrawnStore() {
   return {
     deleteRecord: (id) => db.records.delete(id),
     deleteReview: (recordId) => db.reviews.delete(recordId),
+    deletePhotos: (recordId) => deletePhotosOfRecords([recordId]),
   };
 }

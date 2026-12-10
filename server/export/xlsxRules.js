@@ -121,7 +121,7 @@ export function columnWidth(column) {
         reviewRemarks: 40,
       }[column.name] ?? 16;
   } else {
-    base = { number: 12, date: 12, yesno: 8, location: 12, select: 18, text: 30 }[column.type] ?? 18;
+    base = { number: 12, date: 12, yesno: 8, location: 12, select: 18, text: 30, photo: 10 }[column.type] ?? 18;
   }
   // The header must fit, up to a point: field labels can be whole questions.
   return Math.max(base, Math.min(String(column.header ?? "").length + 2, 40));

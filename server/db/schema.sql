@@ -499,3 +499,40 @@ CREATE TABLE sensitive_access_log (
   CONSTRAINT chk_access_log_reason
     CHECK (CHAR_LENGTH(reason) BETWEEN 3 AND 200)
 ) ENGINE=InnoDB;
+
+
+-- Photo metadata. The bytes are files under ATTACHMENT_DIR; see
+-- migrations/014_attachments.sql and attachments/attachmentRules.js.
+CREATE TABLE attachments (
+  id              CHAR(36)     CHARACTER SET ascii NOT NULL,  -- client-generated UUID
+  organization_id CHAR(36)     NOT NULL,          -- the uploader's, from the verified token
+  record_id       CHAR(36)     CHARACTER SET ascii NOT NULL,  -- the record it belongs to (may not exist yet)
+  field_key       VARCHAR(64)  CHARACTER SET ascii NOT NULL,  -- the photo question it answers
+  uploaded_by     CHAR(36)     NOT NULL,          -- from the verified token
+  status          ENUM('uploading','complete') NOT NULL DEFAULT 'uploading',
+  -- Declared at init by the phone, checked at complete against the bytes.
+  full_size       INT          NOT NULL,
+  full_sha256     CHAR(64)     CHARACTER SET ascii NOT NULL,
+  -- Read from the bytes' magic numbers at complete, never the phone's claim.
+  full_mime       VARCHAR(32)  CHARACTER SET ascii NULL,
+  thumb_size      INT          NOT NULL,
+  thumb_sha256    CHAR(64)     CHARACTER SET ascii NOT NULL,
+  thumb_mime      VARCHAR(32)  CHARACTER SET ascii NULL,
+  created_at      DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  completed_at    DATETIME(3)  NULL,
+  PRIMARY KEY (id),
+  -- A record's photos: the push's reference check, withdrawal, removal.
+  KEY idx_attachments_record (record_id),
+  -- The per-user daily upload cap reads one user's last 24 hours.
+  KEY idx_attachments_user_created (uploaded_by, created_at),
+  -- The sweep of abandoned uploads.
+  KEY idx_attachments_status_created (status, created_at),
+  CONSTRAINT fk_attachments_org FOREIGN KEY (organization_id)
+    REFERENCES organizations (id) ON DELETE RESTRICT,
+  CONSTRAINT fk_attachments_user FOREIGN KEY (uploaded_by)
+    REFERENCES users (id) ON DELETE RESTRICT,
+  CONSTRAINT chk_attachments_sizes
+    CHECK (full_size > 0 AND thumb_size > 0),
+  CONSTRAINT chk_attachments_completed
+    CHECK ((status = 'complete') = (completed_at IS NOT NULL))
+) ENGINE=InnoDB;

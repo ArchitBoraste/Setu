@@ -176,7 +176,13 @@ export function buildColumns(definitions, { includeDeleted = false, sensitive = 
       const maskKind = sensitive?.get(field.key) ?? null;
       const masked = maskKind === null ? "" : MASKED_HEADER_SUFFIX;
 
-      if (field.type === "location") {
+      if (field.type === "photo") {
+        // How many photos, never the images and never their ids: an id is a
+        // way to ask for the image, and a file the app no longer controls
+        // must not carry one. A count says nothing about the household, so the
+        // column is the same masked or not.
+        columns.push({ header: `${field.label} (photos)`, source: "field", key: field.key, type: "photo" });
+      } else if (field.type === "location") {
         for (const { part, suffix } of LOCATION_PARTS) {
           columns.push({
             header: `${field.label} ${suffix}${masked}`,
@@ -215,6 +221,10 @@ export function headerRow(columns) {
 function fieldCell(column, payload) {
   const value = payload?.[column.key];
   if (value === null || value === undefined) return null;
+
+  // Before anything that could write the value out as text: a photo answer is
+  // written as its count and nothing else, whatever shape it has.
+  if (column.type === "photo") return Array.isArray(value) ? value.length : null;
 
   if (column.maskKind) {
     return column.maskKind === MASK_KIND.LOCATION

@@ -34,6 +34,7 @@ export const FIELD_TYPE_LABELS = {
   select: "Choice (one of a list)",
   yesno: "Yes / no",
   location: "Location (GPS)",
+  photo: "Photo",
 };
 
 /**
@@ -81,6 +82,9 @@ export function toEditorField(field, keyTypes, uid = mintUid()) {
     options: (field.options ?? []).join("\n"),
     maxLength: asText(field.maxLength),
     multiline: field.multiline === true,
+    // Photos allowed for a photo question, 1-5. "1" for a new one, as the
+    // server stores a photo field without it.
+    maxCount: asText(field.maxCount ?? (field.type === "photo" ? 1 : "")),
     // Masked on every supervisor screen and export unless revealed, logged.
     sensitive: field.sensitive === true || keyTypes.get(field.key)?.sensitive === true,
   };
@@ -243,6 +247,11 @@ export function toDefinitionField(field) {
     out.maxLength = numberOrRaw(field.maxLength);
     out.multiline = field.multiline;
   }
+  if (field.type === "photo") {
+    // Left out when empty: the server stores 1.
+    const maxCount = numberOrRaw(field.maxCount ?? "");
+    if (maxCount !== null) out.maxCount = maxCount;
+  }
   // Sent only when ticked: the server keeps it only when true.
   if (field.sensitive === true) out.sensitive = true;
   return out;
@@ -291,6 +300,7 @@ export function toPreviewDefinition(editor) {
         min: typeof def.min === "number" ? def.min : undefined,
         max: typeof def.max === "number" ? def.max : undefined,
         maxLength: typeof def.maxLength === "number" ? def.maxLength : undefined,
+        maxCount: typeof def.maxCount === "number" ? def.maxCount : undefined,
         options: def.options ?? [],
       };
     }),

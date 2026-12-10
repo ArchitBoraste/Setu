@@ -1,12 +1,15 @@
 import { pool } from "./index.js";
 import { seedDemoData } from "./demoData.js";
+import { config } from "../config/env.js";
+import { createAttachmentStore } from "../attachments/attachmentStore.js";
 
 // `npm run demo:reset`: back to a clean demo between rehearsals.
 //
 // Deletes every collected record, every conflict, every review, every
 // duplicate flag and match key, every consent event, every sensitive-access log
 // entry, every registered install (and with it its short-code prefix) and
-// every refresh token — in every organisation in this
+// every refresh token, and every photo (rows, and the whole ATTACHMENT_DIR
+// folder) — in every organisation in this
 // database, not only the demo one — and then runs
 // the seed. Users, organisations, areas and form definitions are kept (the seed
 // makes sure the demo ones are right, and that household_survey version 1 is
@@ -44,6 +47,9 @@ async function main() {
     const [consentEvents] = await conn.query(`DELETE FROM consent_events`);
     const [accessLog] = await conn.query(`DELETE FROM sensitive_access_log`);
     const [records] = await conn.query(`DELETE FROM records`);
+    // Photo rows; their files are emptied from ATTACHMENT_DIR after the
+    // commit below. Every one of them belongs to a record that is going.
+    const [photos] = await conn.query(`DELETE FROM attachments`);
     // Every browser used in the demo is reset afterwards, so every install id
     // is new and every prefix can go. A browser that was not reset registers
     // again at its next sign-in, is given a new prefix and renumbers anything
@@ -56,8 +62,13 @@ async function main() {
     const lines = await seedDemoData(conn);
     await conn.commit();
 
+    // The files, after the rows: a failed seed above rolls back and keeps
+    // both. Emptied whole, half-finished uploads included.
+    await createAttachmentStore(config.attachments.dir).deleteEverything();
+
     console.log(
       `Wiped database "${process.env.DB_NAME}": ${records.affectedRows} records, ` +
+        `${photos.affectedRows} photos (and ${config.attachments.dir}), ` +
         `${conflicts.affectedRows} conflicts, ${reviews.affectedRows} reviews, ` +
         `${flags.affectedRows} duplicate flags, ${consentEvents.affectedRows} consent events, ` +
         `${accessLog.affectedRows} access log entries, ${devices.affectedRows} devices, ` +

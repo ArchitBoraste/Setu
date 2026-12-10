@@ -102,7 +102,9 @@ describe("maskKindOf and sensitiveFieldsByForm", () => {
       visited: MASK_KIND.CHOICE,
       members: MASK_KIND.NUMBER,
     });
-    assert.equal(maskKindOf({ key: "x", type: "photo" }, new Set()), MASK_KIND.CHOICE);
+    assert.equal(maskKindOf({ key: "x", type: "photo" }, new Set()), MASK_KIND.PHOTO);
+    // A type this module does not know is masked whole.
+    assert.equal(maskKindOf({ key: "x", type: "signature" }, new Set()), MASK_KIND.CHOICE);
   });
 
   test("a key sensitive in any version is masked on every record of the form", () => {

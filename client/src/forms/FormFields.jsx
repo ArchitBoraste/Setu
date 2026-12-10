@@ -14,7 +14,23 @@ const styles = {
   field: { display: "block", width: "100%", padding: "0.4rem", marginTop: 2, boxSizing: "border-box" },
   required: { color: "crimson" },
   problem: { display: "block", color: "crimson", fontSize: 13, marginTop: 2 },
+  hint: { display: "block", fontSize: 13, opacity: 0.75, marginTop: 2 },
 };
+
+/**
+ * A sensitive answer this phone may not change: shown as its mask, read-only.
+ * See masking/lockedAnswers.js for which answers are locked and why.
+ */
+function LockedQuestion({ field, display }) {
+  return (
+    <label style={styles.label}>
+      {field.label}
+      {field.required && <RequiredMark />}
+      <input style={styles.field} value={display} readOnly disabled aria-readonly="true" />
+      <span style={styles.hint}>Hidden on this phone. It cannot be changed here.</span>
+    </label>
+  );
+}
 
 function Control({ field, value, onChange, disabled, invalid }) {
   const common = {
@@ -113,9 +129,21 @@ function LocationQuestion({ field, value, onChange, problem, disabled }) {
  * @param {Function} props.onChange    (nextValues) => void
  * @param {object}   [props.problems]  key -> message, shown under the field
  * @param {boolean}  [props.disabled]
+ * @param {Map}      [props.locked]    key -> text shown, for answers that are
+ *                                     read-only here (masking/lockedAnswers.js)
  */
-export default function FormFields({ definition, values, onChange, problems = {}, disabled = false }) {
+export default function FormFields({
+  definition,
+  values,
+  onChange,
+  problems = {},
+  disabled = false,
+  locked = null,
+}) {
   return definition.fields.map((field) => {
+    if (locked?.has(field.key)) {
+      return <LockedQuestion key={field.key} field={field} display={locked.get(field.key)} />;
+    }
     const problem = problems[field.key];
     if (field.type === "location") {
       return (

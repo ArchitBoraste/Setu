@@ -14,6 +14,12 @@ import { filenameFromDisposition } from "./dashboardFormat.js";
 const DASHBOARD_PATH = "/api/dashboard";
 // The same rows and filters either way; see server/routes/export.js.
 const EXPORT_PATHS = { csv: "/api/export/records.csv", xlsx: "/api/export/records.xlsx" };
+// The admin's unmasked export: a POST, because it carries a reason the server
+// logs before the first byte is sent (server/export/sensitiveExport.js).
+const SENSITIVE_EXPORT_PATHS = {
+  csv: "/api/export/sensitive/records.csv",
+  xlsx: "/api/export/sensitive/records.xlsx",
+};
 
 // How long the browser keeps the downloaded file's object URL. Revoking it in
 // the same tick as the click can cancel the save in some browsers; holding it
@@ -47,6 +53,34 @@ export async function downloadRecords(formType, { includeDeleted = false, format
   const filename = filenameFromDisposition(
     headers.get("Content-Disposition"),
     `setu-${formType}.${format}`
+  );
+  saveBlob(blob, filename);
+  return { filename, bytes: blob.size };
+}
+
+/**
+ * Admins only: the same file with sensitive answers in full. The server checks
+ * the role in the token and the database, logs who, which form and why, and
+ * only then answers. Not retried: each press is a new, logged export.
+ *
+ * @param {string} formType
+ * @param {{ includeDeleted?: boolean, format?: "csv" | "xlsx", reason: string }} options
+ */
+export async function downloadSensitiveRecords(
+  formType,
+  { includeDeleted = false, format = "csv", reason } = {}
+) {
+  const path = SENSITIVE_EXPORT_PATHS[format];
+  if (!path) throw new Error(`Unknown export format "${format}"`);
+  const { blob, headers } = await apiFetch(path, {
+    method: "POST",
+    body: { formType, includeDeleted, reason },
+    responseType: "blob",
+    timeoutMs: DOWNLOAD_TIMEOUT_MS,
+  });
+  const filename = filenameFromDisposition(
+    headers.get("Content-Disposition"),
+    `setu-${formType}-sensitive.${format}`
   );
   saveBlob(blob, filename);
   return { filename, bytes: blob.size };

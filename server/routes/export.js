@@ -17,6 +17,8 @@ import {
   headerRow,
 } from "../export/csvRules.js";
 import { createRecordsWorkbook } from "../export/xlsxWriter.js";
+import { sensitiveFieldsByForm, sensitiveFieldsOf } from "../masking/maskRules.js";
+import { parseSensitiveExportBody, sensitiveExportLogger } from "../export/sensitiveExport.js";
 
 // One form's records as a file for a supervisor's spreadsheet: CSV, or Excel.
 //
@@ -44,6 +46,17 @@ import { createRecordsWorkbook } from "../export/xlsxWriter.js";
 // The two formats share everything up to the bytes: the query string, the
 // snapshot, the columns (csvRules.buildColumns), the pages and each row's
 // cells (csvRules.flattenRecord). Only the writer differs.
+//
+// MASKED BY DEFAULT. GET /records.csv and /records.xlsx mask every field a
+// form marks sensitive, and say so in the column header (csvRules.buildColumns).
+// The full answers come only from POST /sensitive/records.csv and .xlsx: admins
+// only, with a reason, and a sensitive_access_log row written before the first
+// byte of the file. A supervisor who needs one household's number reveals that
+// one answer, logged, instead of exporting the register.
+//
+// WITHDRAWN RECORDS ARE NEVER EXPORTED, deleted rows included or not: their
+// answers are already erased, and a row saying a household once existed is
+// itself what the household asked to have removed.
 
 const router = express.Router();
 
@@ -94,6 +107,7 @@ const PAGE_SQL = `
    WHERE r.organization_id = ?
      AND r.form_type = ?
      AND (? = 1 OR r.deleted_at IS NULL)
+     AND r.consent_withdrawn_at IS NULL
      AND (r.updated_at > ? OR (r.updated_at = ? AND r.id > ?))
    ORDER BY r.updated_at ASC, r.id ASC
    LIMIT ?`;
@@ -117,10 +131,10 @@ function writable(res) {
 
 // One line per export, whatever its outcome. Who, which form, how many rows —
 // never a value from a record, so the log does not become a copy of the data.
-function logExport(req, { format, formType, includeDeleted, rows, outcome }) {
+function logExport(req, { format, formType, includeDeleted, sensitive, rows, outcome }) {
   console.log(
     `[export] user=${req.user.id} formType=${formType} includeDeleted=${includeDeleted} ` +
-      `rows=${rows} outcome=${outcome} format=${format}`
+      `sensitive=${sensitive} rows=${rows} outcome=${outcome} format=${format}`
   );
 }
 
@@ -146,7 +160,8 @@ function parseExportQuery(query) {
  */
 async function readExportContext(conn, { organizationId, formType }) {
   const [definitions] = await conn.query(
-    `SELECT version, title, fields
+    `SELECT form_type AS formType, version, title, fields,
+            match_phone_field AS matchPhoneField
        FROM form_definitions
       WHERE organization_id = ? AND form_type = ? AND status = 'published'`,
     [organizationId, formType]
@@ -161,6 +176,8 @@ async function readExportContext(conn, { organizationId, formType }) {
 
   return {
     definitions,
+    // Read in the export's own snapshot, from the same rows as the columns.
+    sensitive: sensitiveFieldsOf(sensitiveFieldsByForm(definitions), formType),
     formTitle: latest.title ?? null,
     nowMs,
     today: calendarDateIn(nowMs, config.appTimeZone),
@@ -210,92 +227,93 @@ async function* recordPages(conn, { organizationId, formType, includeDeleted, st
   }
 }
 
-router.get(
-  "/records.csv",
-  asyncHandler(async (req, res) => {
-    const query = parseExportQuery(req.query);
-    if (query.error) return res.status(400).json({ error: query.error });
-    const { formType, includeDeleted } = query;
-    const log = (rows, outcome) => logExport(req, { format: "csv", formType, includeDeleted, rows, outcome });
+async function sendCsv(req, res, { formType, includeDeleted, mask, beforeStream = null }) {
+  const log = (rows, outcome) =>
+    logExport(req, { format: "csv", formType, includeDeleted, sensitive: !mask, rows, outcome });
 
-    const conn = await pool.getConnection();
-    let rows = 0;
-    let started = false;
-    let clientGone = false;
-    res.on("close", () => {
-      if (!res.writableFinished) clientGone = true;
-    });
+  const conn = await pool.getConnection();
+  let rows = 0;
+  let started = false;
+  let clientGone = false;
+  res.on("close", () => {
+    if (!res.writableFinished) clientGone = true;
+  });
 
+  try {
+    await conn.query("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY");
     try {
-      await conn.query("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY");
-      try {
-        const context = await readExportContext(conn, { organizationId: req.user.organizationId, formType });
-        if (!context) {
-          await conn.rollback();
-          return res.status(404).json({ error: `No published form called "${formType}".` });
-        }
-
-        const columns = buildColumns(context.definitions, { includeDeleted });
-
-        res.status(200);
-        res.set({
-          "Content-Type": "text/csv; charset=utf-8",
-          "Content-Disposition": `attachment; filename="${exportFilename(formType, context.today)}"`,
-          // Stops a browser from second-guessing text/csv into something it
-          // renders. The /api prefix already sets Cache-Control: no-store.
-          "X-Content-Type-Options": "nosniff",
-        });
-        started = true;
-        res.write(CSV_BOM + headerRow(columns));
-
-        for await (const page of recordPages(conn, {
-          organizationId: req.user.organizationId,
-          formType,
-          includeDeleted,
-          stopped: () => clientGone,
-        })) {
-          if (clientGone) break;
-
-          let chunk = "";
-          for (const record of page) {
-            chunk += csvRow(flattenRecord(record, columns, { timeZone: config.appTimeZone }));
-          }
-          rows += page.length;
-
-          if (!res.write(chunk)) await writable(res);
-        }
-
-        await conn.commit();
-      } catch (error) {
-        await conn.rollback().catch(() => {});
-        throw error;
+      const context = await readExportContext(conn, { organizationId: req.user.organizationId, formType });
+      if (!context) {
+        await conn.rollback();
+        return res.status(404).json({ error: `No published form called "${formType}".` });
       }
+
+      const columns = buildColumns(context.definitions, {
+        includeDeleted,
+        sensitive: mask ? context.sensitive : null,
+      });
+      // The sensitive export's log row, before anything is sent: if it cannot
+      // be written, the request fails and no file starts.
+      if (beforeStream) await beforeStream();
+
+      res.status(200);
+      res.set({
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": `attachment; filename="${exportFilename(formType, context.today)}"`,
+        // Stops a browser from second-guessing text/csv into something it
+        // renders. The /api prefix already sets Cache-Control: no-store.
+        "X-Content-Type-Options": "nosniff",
+      });
+      started = true;
+      res.write(CSV_BOM + headerRow(columns));
+
+      for await (const page of recordPages(conn, {
+        organizationId: req.user.organizationId,
+        formType,
+        includeDeleted,
+        stopped: () => clientGone,
+      })) {
+        if (clientGone) break;
+
+        let chunk = "";
+        for (const record of page) {
+          chunk += csvRow(flattenRecord(record, columns, { timeZone: config.appTimeZone }));
+        }
+        rows += page.length;
+
+        if (!res.write(chunk)) await writable(res);
+      }
+
+      await conn.commit();
     } catch (error) {
-      if (started) {
-        log(rows, "failed");
-        // The header is gone, so no error status can follow. Destroying the
-        // socket ends the chunked body without its terminator, which every
-        // HTTP client reports as a failed download — the alternative, ending
-        // normally, would hand the supervisor a truncated file that looks
-        // complete. No error argument: it would be re-emitted on the socket,
-        // and it is logged here instead.
-        console.error(`[error] ${req.method} ${req.originalUrl}`, error);
-        res.destroy();
-        return;
-      }
+      await conn.rollback().catch(() => {});
       throw error;
-    } finally {
-      conn.release();
     }
-
-    if (clientGone) {
-      log(rows, "aborted");
+  } catch (error) {
+    if (started) {
+      log(rows, "failed");
+      // The header is gone, so no error status can follow. Destroying the
+      // socket ends the chunked body without its terminator, which every
+      // HTTP client reports as a failed download — the alternative, ending
+      // normally, would hand the supervisor a truncated file that looks
+      // complete. No error argument: it would be re-emitted on the socket,
+      // and it is logged here instead.
+      console.error(`[error] ${req.method} ${req.originalUrl}`, error);
+      res.destroy();
       return;
     }
-    res.end();
-    log(rows, "completed");
-  })
-);
+    throw error;
+  } finally {
+    conn.release();
+  }
+
+  if (clientGone) {
+    log(rows, "aborted");
+    return;
+  }
+  res.end();
+  log(rows, "completed");
+}
 
 // The same rows as /records.csv, as an Excel workbook with a Summary sheet.
 // See export/xlsxRules.js for the cell types and why no formula guard is
@@ -310,117 +328,174 @@ router.get(
 // The DB connection is released before the workbook is finished: the Summary
 // is counted from the rows as they were written, so the zip's last stage needs
 // nothing more from the database.
+async function sendXlsx(req, res, { formType, includeDeleted, mask, beforeStream = null }) {
+  const log = (rows, outcome) =>
+    logExport(req, { format: "xlsx", formType, includeDeleted, sensitive: !mask, rows, outcome });
+
+  const conn = await pool.getConnection();
+  let rows = 0;
+  let started = false;
+  let clientGone = false;
+  let book = null;
+  let context = null;
+  let delivered = null;
+  res.on("close", () => {
+    if (!res.writableFinished) clientGone = true;
+  });
+
+  try {
+    await conn.query("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY");
+    try {
+      context = await readExportContext(conn, { organizationId: req.user.organizationId, formType });
+      if (!context) {
+        await conn.rollback();
+        return res.status(404).json({ error: `No published form called "${formType}".` });
+      }
+
+      const columns = buildColumns(context.definitions, {
+        includeDeleted,
+        sensitive: mask ? context.sensitive : null,
+      });
+      // The sensitive export's log row, before anything is sent: if it cannot
+      // be written, the request fails and no file starts.
+      if (beforeStream) await beforeStream();
+
+      res.status(200);
+      res.set({
+        "Content-Type": XLSX_CONTENT_TYPE,
+        "Content-Disposition": `attachment; filename="${exportFilename(formType, context.today, "xlsx")}"`,
+        "X-Content-Type-Options": "nosniff",
+      });
+      started = true;
+
+      // pipeline, not zip.pipe(res): if the client leaves, pipeline destroys
+      // both ends and reports it once, instead of the zip writing into a dead
+      // socket and raising an error event nobody listens for.
+      const out = new PassThrough();
+      delivered = new Promise((resolve, reject) => {
+        pipeline(out, res, (error) => (error ? reject(error) : resolve()));
+      });
+      // Awaited below; this only stops an early exit from leaving it unobserved.
+      delivered.catch(() => {});
+
+      book = createRecordsWorkbook(out, { columns, timeZone: config.appTimeZone });
+
+      for await (const page of recordPages(conn, {
+        organizationId: req.user.organizationId,
+        formType,
+        includeDeleted,
+        stopped: () => clientGone,
+      })) {
+        if (clientGone) break;
+        book.addRecords(page);
+        rows += page.length;
+        if (res.writableNeedDrain) await writable(res);
+      }
+
+      await conn.commit();
+    } catch (error) {
+      await conn.rollback().catch(() => {});
+      throw error;
+    }
+  } catch (error) {
+    if (started) {
+      log(rows, "failed");
+      // As for the CSV: a truncated zip must fail as a download, not arrive
+      // looking whole (Excel would call it corrupt, or worse, open it).
+      console.error(`[error] ${req.method} ${req.originalUrl}`, error);
+      res.destroy();
+      return;
+    }
+    throw error;
+  } finally {
+    conn.release();
+  }
+
+  if (clientGone) {
+    log(rows, "aborted");
+    return;
+  }
+
+  try {
+    // The race: if the client goes while the zip is being finished, the
+    // workbook's own promise never settles (its stream will not finish), but
+    // `delivered` rejects at once.
+    await Promise.race([
+      book.finish({
+        formType,
+        formTitle: context.formTitle,
+        includeDeleted,
+        generatedAt: isoInZone(context.nowMs, config.appTimeZone),
+      }),
+      delivered,
+    ]);
+    await delivered;
+  } catch (error) {
+    if (clientGone) {
+      log(rows, "aborted");
+      return;
+    }
+    log(rows, "failed");
+    console.error(`[error] ${req.method} ${req.originalUrl}`, error);
+    res.destroy();
+    return;
+  }
+  log(rows, "completed");
+}
+
+// The masked exports. Supervisors and admins (router.use above).
+router.get(
+  "/records.csv",
+  asyncHandler(async (req, res) => {
+    const query = parseExportQuery(req.query);
+    if (query.error) return res.status(400).json({ error: query.error });
+    await sendCsv(req, res, { ...query, mask: true });
+  })
+);
+
 router.get(
   "/records.xlsx",
   asyncHandler(async (req, res) => {
     const query = parseExportQuery(req.query);
     if (query.error) return res.status(400).json({ error: query.error });
-    const { formType, includeDeleted } = query;
-    const log = (rows, outcome) => logExport(req, { format: "xlsx", formType, includeDeleted, rows, outcome });
+    await sendXlsx(req, res, { ...query, mask: true });
+  })
+);
 
-    const conn = await pool.getConnection();
-    let rows = 0;
-    let started = false;
-    let clientGone = false;
-    let book = null;
-    let context = null;
-    let delivered = null;
-    res.on("close", () => {
-      if (!res.writableFinished) clientGone = true;
+// "Export with sensitive fields": admins only, on top of the router's own
+// check, from the token and again from the database. Logged before the file
+// starts (export/sensitiveExport.js), in the table the access-log screen reads.
+const requireAdmin = [requireRole("admin"), requireLiveRole("admin")];
+
+router.post(
+  "/sensitive/records.csv",
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const body = parseSensitiveExportBody(req.body);
+    if (body.error) return res.status(400).json({ error: body.error });
+    const { formType, includeDeleted } = body;
+    await sendCsv(req, res, {
+      formType,
+      includeDeleted,
+      mask: false,
+      beforeStream: sensitiveExportLogger(pool, req, body),
     });
+  })
+);
 
-    try {
-      await conn.query("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY");
-      try {
-        context = await readExportContext(conn, { organizationId: req.user.organizationId, formType });
-        if (!context) {
-          await conn.rollback();
-          return res.status(404).json({ error: `No published form called "${formType}".` });
-        }
-
-        const columns = buildColumns(context.definitions, { includeDeleted });
-
-        res.status(200);
-        res.set({
-          "Content-Type": XLSX_CONTENT_TYPE,
-          "Content-Disposition": `attachment; filename="${exportFilename(formType, context.today, "xlsx")}"`,
-          "X-Content-Type-Options": "nosniff",
-        });
-        started = true;
-
-        // pipeline, not zip.pipe(res): if the client leaves, pipeline destroys
-        // both ends and reports it once, instead of the zip writing into a dead
-        // socket and raising an error event nobody listens for.
-        const out = new PassThrough();
-        delivered = new Promise((resolve, reject) => {
-          pipeline(out, res, (error) => (error ? reject(error) : resolve()));
-        });
-        // Awaited below; this only stops an early exit from leaving it unobserved.
-        delivered.catch(() => {});
-
-        book = createRecordsWorkbook(out, { columns, timeZone: config.appTimeZone });
-
-        for await (const page of recordPages(conn, {
-          organizationId: req.user.organizationId,
-          formType,
-          includeDeleted,
-          stopped: () => clientGone,
-        })) {
-          if (clientGone) break;
-          book.addRecords(page);
-          rows += page.length;
-          if (res.writableNeedDrain) await writable(res);
-        }
-
-        await conn.commit();
-      } catch (error) {
-        await conn.rollback().catch(() => {});
-        throw error;
-      }
-    } catch (error) {
-      if (started) {
-        log(rows, "failed");
-        // As for the CSV: a truncated zip must fail as a download, not arrive
-        // looking whole (Excel would call it corrupt, or worse, open it).
-        console.error(`[error] ${req.method} ${req.originalUrl}`, error);
-        res.destroy();
-        return;
-      }
-      throw error;
-    } finally {
-      conn.release();
-    }
-
-    if (clientGone) {
-      log(rows, "aborted");
-      return;
-    }
-
-    try {
-      // The race: if the client goes while the zip is being finished, the
-      // workbook's own promise never settles (its stream will not finish), but
-      // `delivered` rejects at once.
-      await Promise.race([
-        book.finish({
-          formType,
-          formTitle: context.formTitle,
-          includeDeleted,
-          generatedAt: isoInZone(context.nowMs, config.appTimeZone),
-        }),
-        delivered,
-      ]);
-      await delivered;
-    } catch (error) {
-      if (clientGone) {
-        log(rows, "aborted");
-        return;
-      }
-      log(rows, "failed");
-      console.error(`[error] ${req.method} ${req.originalUrl}`, error);
-      res.destroy();
-      return;
-    }
-    log(rows, "completed");
+router.post(
+  "/sensitive/records.xlsx",
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const body = parseSensitiveExportBody(req.body);
+    if (body.error) return res.status(400).json({ error: body.error });
+    const { formType, includeDeleted } = body;
+    await sendXlsx(req, res, {
+      formType,
+      includeDeleted,
+      mask: false,
+      beforeStream: sensitiveExportLogger(pool, req, body),
+    });
   })
 );
 

@@ -242,6 +242,24 @@ db.version(10).upgrade(async (tx) => {
   await meta.put({ key: "shortCodesOwed", value: true });
 });
 
+// Version 11 brings encrypted local storage (see db/sealed.js and
+// crypto/keyring.js). One new table:
+//
+//   keyring   one row per user who has signed in online on this install:
+//             { userId, keyId, recoveryWrapped }, their data key wrapped under
+//             the recovery key only the server holds. Kept across another
+//             user's sign-in (unlike authCache), because nothing on the phone
+//             can open it, and it is how each user gets their own rows back.
+//
+// No upgrade function, and that is not an oversight: an upgrade runs before
+// anyone has typed a password, so there is no key to encrypt with. Rows already
+// on the phone are sealed on the first unlock after this version, in batches,
+// with progress in meta (sealPlaintextRows in db/sealed.js). Until then reads
+// accept both shapes.
+db.version(11).stores({
+  keyring: "userId",
+});
+
 // Fired when another tab running newer code wants to upgrade the schema. Until
 // this tab closes the database, that upgrade is blocked and the new tab hangs on
 // an unopened database. Closing here unblocks it; this tab's own queries then
@@ -264,8 +282,9 @@ db.on("versionchange", () => {
   db.close();
   // A banner asking the user to reload, rather than a silent location.reload():
   // this tab may have a half-filled form on screen, and reloading under them is
-  // the same mistake as an auto-updating service worker.
-  window.dispatchEvent(new Event(DATABASE_OUTDATED_EVENT));
+  // the same mistake as an auto-updating service worker. Guarded because the
+  // tests open this database under Node, where there is no window.
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(DATABASE_OUTDATED_EVENT));
 });
 
 // authCache holds at most one row, so "the" row is simply the first one.

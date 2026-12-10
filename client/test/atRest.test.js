@@ -1,0 +1,238 @@
+import { createFakeServer, dumpDatabase, makeUser, remoteRecord, resetPhone, SERVER_TIME } from "./helpers/fakeSetu.js";
+import { before, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { db } from "../src/db/index.js";
+import { login, logout, prepareUnlockedData } from "../src/auth/authService.js";
+import {
+  createRecord,
+  listRecords,
+  reviewsFor,
+  softDeleteRecord,
+  updateRecord,
+} from "../src/records/recordService.js";
+import { runSync } from "../src/sync/syncEngine.js";
+import { PLAIN_FIELDS, SEALED_FIELDS } from "../src/db/sealed.js";
+import { isEnvelope } from "../src/crypto/cipher.js";
+
+// NO PLAINTEXT AT REST. Every flow that writes household data — capture, edit,
+// delete, a push answered with a conflict, a pulled record, a pulled conflict
+// copy, a review, a shared phone changing hands, a supervisor's masked echo,
+// a consent purge — runs through the real modules into a real (fake-indexeddb)
+// Dexie. Then every table is dumped and searched for strings no stored byte
+// may contain.
+
+const SECRETS = [
+  "Sunita Patil",
+  "9876543210",
+  "वडगाव", // Devanagari: the village
+  "फोन नंबर तपासा", // Devanagari: a supervisor's remark
+  "Rekha Jadhav",
+  "Meena Shinde", // a staff name on pulled rows
+  "Supervisor Pawar",
+  "access-", // token prefixes from the fake server
+  "refresh-",
+];
+
+let server;
+let asha;
+let meena;
+let pulledConflict;
+let dump;
+
+before(async () => {
+  await resetPhone();
+  server = createFakeServer();
+  asha = makeUser({ fullName: "Asha Kamble" });
+  meena = makeUser({ fullName: "Kavita More" });
+  for (const user of [asha, meena]) server.users.set(user.phone, user);
+
+  // --- Asha: capture, edit, delete, conflict, pull, review --------------
+  await login(asha.phone, asha.password);
+  await prepareUnlockedData();
+
+  const kept = await createRecord({
+    formType: "household_survey",
+    formVersion: 1,
+    payload: { head_name: "Sunita Patil", phone: "9876543210", village: "वडगाव" },
+  });
+  const edited = await createRecord({
+    formType: "household_survey",
+    formVersion: 1,
+    payload: { head_name: "Rekha J", phone: "9876543210", village: "वडगाव" },
+  });
+  await updateRecord(edited.id, { head_name: "Rekha Jadhav", phone: "9876543210", village: "वडगाव" });
+  const deleted = await createRecord({
+    formType: "household_survey",
+    formVersion: 1,
+    payload: { head_name: "Sunita Patil (duplicate)", phone: "9876543210", village: "वडगाव" },
+  });
+  await softDeleteRecord(deleted.id);
+
+  // The server refuses one push with a conflict, answering its own copy.
+  server.conflictIds.add(kept.id);
+  server.conflictCopies.set(
+    kept.id,
+    remoteRecord({ id: kept.id, payload: { head_name: "Sunita Patil", phone: "9876543210", village: "वडगाव", members: 6 } })
+  );
+  // Records another worker captured, and a review of one with a Devanagari remark.
+  const pulled = remoteRecord();
+  pulledConflict = remoteRecord({ createdByName: "Meena Shinde" });
+  server.pullRecords = [pulled];
+  server.reviews = [
+    {
+      recordId: pulled.id,
+      reviewId: "rev-1",
+      recordVersion: 1,
+      decision: "rejected",
+      remarks: "फोन नंबर तपासा",
+      reviewedById: "s1",
+      reviewedByName: "Supervisor Pawar",
+      reviewedAt: SERVER_TIME,
+    },
+  ];
+  const first = await runSync();
+  assert.equal(first.transportError, null, first.transportError);
+  assert.equal(first.conflicts, 1);
+  assert.equal(first.received, 1);
+  assert.equal(first.reviewsReceived, 1);
+
+  // A conflict copy refreshed by a pull: the server's newer version of a row
+  // this phone holds in conflict.
+  server.pullRecords = [{ ...server.conflictCopies.get(kept.id), version: 2 }];
+  await runSync();
+  await logout();
+
+  // --- Kavita, same area, same phone: the shared-phone handover ----------
+  await login(meena.phone, meena.password);
+  await prepareUnlockedData();
+  server.pullRecords = [pulled, pulledConflict];
+  const handover = await runSync();
+  assert.equal(handover.transportError, null, handover.transportError);
+  await logout();
+
+  // --- Consent withdrawn for one record: purged, sealed or not ----------
+  await login(asha.phone, asha.password);
+  await prepareUnlockedData();
+  // Her copy of `pulled` is sealed for Kavita now, so her sync re-reads the
+  // whole scope (keyRefetchNeeded): the server answers every record in it.
+  server.pullRecords = [
+    pulled,
+    { ...pulledConflict, version: 2, payload: {}, deletedAt: SERVER_TIME, consentWithdrawnAt: SERVER_TIME },
+  ];
+  const purge = await runSync();
+  assert.equal(purge.purged, 1, JSON.stringify(purge));
+
+  dump = await dumpDatabase();
+});
+
+describe("no plaintext at rest", () => {
+  test("no known household string, staff name or token appears in any table", () => {
+    const text = JSON.stringify(dump);
+    for (const secret of SECRETS) assert.equal(text.includes(secret), false, `"${secret}" found at rest`);
+    // The password and the recovery key never reach the phone's storage either.
+    assert.equal(text.includes(asha.password), false);
+    assert.equal(text.includes(asha.recoveryKey), false);
+  });
+
+  test("every field of every stored record and review is either sealed or on the plaintext list", () => {
+    for (const table of ["records", "reviews"]) {
+      const allowed = new Set([...SEALED_FIELDS[table], ...PLAIN_FIELDS[table]]);
+      assert.ok(dump[table].length > 0, `${table} has rows`);
+      for (const row of dump[table]) {
+        for (const [field, value] of Object.entries(row)) {
+          assert.ok(allowed.has(field), `${table}.${field} is on neither list`);
+          if (SEALED_FIELDS[table].includes(field) && value !== null) {
+            assert.ok(isEnvelope(value), `${table}.${field} is stored sealed`);
+          }
+        }
+      }
+    }
+  });
+
+  test("the authCache row keeps only non-secret metadata in plaintext", () => {
+    const [row] = dump.authCache;
+    assert.ok(isEnvelope(row.accessToken) && isEnvelope(row.refreshToken));
+    assert.deepEqual(
+      Object.keys(row).sort(),
+      [
+        "accessToken",
+        "areaId",
+        "areaName",
+        "cachedAt",
+        "failedAttempts",
+        "fullName",
+        "kdf",
+        "keyId",
+        "lockedUntil",
+        "offlineVerifier",
+        "organizationId",
+        "phone",
+        "refreshToken",
+        "role",
+        "sessionActive",
+        "userId",
+        "wrappedDek",
+      ]
+    );
+  });
+
+  test("and the app still reads everything back after all that", async () => {
+    const records = await listRecords();
+    const names = records.map((r) => r.payload.head_name).sort();
+    assert.ok(names.includes("Rekha Jadhav"));
+    assert.ok(names.includes("Sunita Patil"));
+    const conflicted = records.find((r) => r.syncState === "conflict");
+    assert.equal(conflicted.serverConflict.payload.members, 6);
+    const reviews = await reviewsFor(records);
+    assert.ok([...reviews.values()].some((review) => review.remarks === "फोन नंबर तपासा"));
+  });
+
+  test("each handover re-read the incoming user's whole scope, without the device-id exclusion", () => {
+    const pulls = server.calls.filter((call) => call.path === "/api/sync/pull");
+    // Kavita's first pull, and Asha's after her return: no since, no deviceId.
+    const fullReads = pulls.filter((call) => !call.query.since && !call.query.deviceId);
+    assert.ok(pulls.length >= 4);
+    assert.ok(fullReads.length >= 2);
+    // Every row now on the phone except Asha's own unsent work and conflict is
+    // sealed with the key of whoever synced it last; none is lost.
+    assert.ok(dump.records.every((row) => typeof row.sealedWith === "string"));
+  });
+
+  test("the consent purge deleted the withdrawn record from the phone", async () => {
+    assert.equal(await db.records.get(pulledConflict.id), undefined);
+  });
+});
+
+describe("supervisor masked echo", () => {
+  test("the masked payload a push answer carries is stored sealed", async () => {
+    await resetPhone();
+    server = createFakeServer();
+    const supervisor = makeUser({ role: "supervisor", areaId: null, areaName: null });
+    server.users.set(supervisor.phone, supervisor);
+    await login(supervisor.phone, supervisor.password);
+
+    const record = await createRecord({
+      formType: "household_survey",
+      formVersion: 1,
+      payload: { head_name: "Sunita Patil", phone: "9876543210" },
+    });
+    // The server answers with the masked echo (server/masking/syncMasking.js).
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (path, init) => {
+      const response = await realFetch(path, init);
+      if (!String(path).startsWith("/api/sync/push")) return response;
+      const body = await response.json();
+      body.results = body.results.map((r) => ({ ...r, payload: { head_name: "S•••", phone: "••••••3210" }, maskedFields: ["head_name", "phone"] }));
+      return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+    await runSync();
+    globalThis.fetch = realFetch;
+
+    const stored = await db.records.get(record.id);
+    assert.deepEqual(stored.maskedFields, ["head_name", "phone"]);
+    assert.ok(isEnvelope(stored.payload));
+    const [opened] = await listRecords();
+    assert.deepEqual(opened.payload, { head_name: "S•••", phone: "••••••3210" });
+    assert.equal(JSON.stringify(await dumpDatabase()).includes("Sunita Patil"), false);
+  });
+});

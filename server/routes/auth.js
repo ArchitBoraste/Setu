@@ -17,6 +17,8 @@ import {
   revokeRefreshFamily,
 } from "../utils/tokens.js";
 import { BCRYPT_ROUNDS } from "../utils/passwords.js";
+import { config } from "../config/env.js";
+import { recoveryKeyFor } from "../auth/recoveryKeys.js";
 
 const router = express.Router();
 
@@ -139,8 +141,18 @@ router.post(
       user.id,
     ]);
 
-    // a separate hash for this device to check against when there is no network
+    // What phones from before encrypted storage check an offline sign-in
+    // against. The current client ignores it and derives its own verifier from
+    // the password (client/src/crypto/keyring.js). Kept only so an older build
+    // still signs in offline until it updates; drop it once every phone runs
+    // the new client.
     const offlineHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
+
+    // How this phone gets its data key back after a password reset (see
+    // auth/recoveryKeys.js). Only here, after the password and the account
+    // have both been accepted: a deactivated user never reaches this line, and
+    // recoveryKeyFor refuses one anyway.
+    const recoveryKey = await recoveryKeyFor(pool, config.recoveryMasterKey, user);
 
     // A sign-in starts a new token family: the session that sign-out ends.
     const { token: refreshToken } = await issueRefreshToken(user.id);
@@ -149,6 +161,7 @@ router.post(
       accessToken: signAccessToken(user),
       refreshToken,
       offlineHash,
+      recoveryKey,
       profile: toProfile(user),
     });
   })

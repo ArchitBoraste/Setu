@@ -14,6 +14,9 @@ import {
   validatePayload,
 } from "../forms/formRules.js";
 import { parseShortCode } from "../devices/shortCodeRules.js";
+import { checkConsentBlock } from "../consent/consentRules.js";
+import { sensitiveFieldsOf } from "../masking/maskRules.js";
+import { maskedKeysOf, relaxForMaskedAnswers } from "../masking/syncMasking.js";
 
 // ---------------------------------------------------------------------------
 // Limits
@@ -88,6 +91,22 @@ export const REJECT_REASON = {
   // and not final: the phone takes its next number and pushes again on its
   // own. See shortCodeVerdict below.
   SHORT_CODE_CONFLICT: "short_code_conflict",
+  // A new record on a form version that requires consent, without a valid
+  // consent block: none, or one for another version or another statement.
+  // Final, like every rejection but the short code's: the phone that built the
+  // block from the version it captured on cannot get it wrong, so this is a
+  // bug or a hand-made request.
+  CONSENT_MISSING: "consent_missing",
+  // The household withdrew consent and the record was erased on the server.
+  // Whatever this push carries, and whatever base it was made from, it is
+  // never written; the phone that receives this deletes its own copy,
+  // including unsent work. See consentWithdrawnVerdict below.
+  CONSENT_WITHDRAWN: "consent_withdrawn",
+  // A new record carrying a mask ("•••3210") where a sensitive answer should
+  // be. On an update a mask means "unchanged" and the stored answer is put
+  // back (masking/syncMasking.js); an insert has no stored answer, and a mask
+  // is never written. Final: the phone cannot recover the hidden answer.
+  SENSITIVE_MASKED: "sensitive_masked",
 };
 
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -144,8 +163,12 @@ function isPositiveInt(value, max) {
  * @param {Map} definitions  definitionKey(formType, version) -> the organisation's
  *                           definition row { formType, version, status, fields },
  *                           drafts included so a draft can be named as one
+ * @param {Map} [sensitiveByForm]  formType -> Map(key -> kind). A sensitive
+ *                           answer that is a mask is left out of the check
+ *                           here and judged once the stored answer is back
+ *                           (restoreMaskedAnswers); see masking/syncMasking.js.
  */
-export function validateEnvelope(item, definitions) {
+export function validateEnvelope(item, definitions, sensitiveByForm = null) {
   const fail = (message, reason = REJECT_REASON.ENVELOPE) => ({
     error: { reason, message },
   });
@@ -197,6 +220,17 @@ export function validateEnvelope(item, definitions) {
   if (item.shortCode !== null && item.shortCode !== undefined && !parseShortCode(item.shortCode)) {
     return fail("shortCode must be null or a code like K7QM-00042");
   }
+  // Absent or null: no consent sent, which is every record on a form that does
+  // not ask, every push after the insert, and every build from before consent.
+  // Its contents are judged only if this push turns out to insert the record
+  // (insertConsentVerdict), the way the short code is.
+  if (
+    item.consent !== null &&
+    item.consent !== undefined &&
+    (typeof item.consent !== "object" || Array.isArray(item.consent))
+  ) {
+    return fail("consent must be null or an object");
+  }
 
   // Checked after the shape, so the lookup only ever sees a well-formed pair.
   const form = `form ${item.formType} version ${item.formVersion}`;
@@ -208,7 +242,9 @@ export function validateEnvelope(item, definitions) {
     return fail(`${form} is a draft, not a published form`, REJECT_REASON.UNKNOWN_FORM);
   }
 
-  const payload = validatePayload(definition, item.payload);
+  const maskedKeys = maskedKeysOf(item.payload, sensitiveFieldsOf(sensitiveByForm, item.formType));
+  const probe = relaxForMaskedAnswers(definition, item.payload, maskedKeys);
+  const payload = validatePayload(probe.definition, probe.payload);
   if (payload.error) return payload;
 
   return {
@@ -220,8 +256,20 @@ export function validateEnvelope(item, definitions) {
       baseVersion: item.baseVersion ?? null,
       deleted: item.deleted,
       shortCode: item.shortCode ?? null,
-      payload: payload.value.payload,
-      payloadText: payload.value.payloadText,
+      consent: item.consent ?? null,
+      // What the version asks, carried with the record so the insert can be
+      // judged without looking the definition up again. requiresConsent is
+      // MySQL's 1/0 on a loaded row and a boolean in a test literal.
+      consentRequired: definition.requiresConsent === 1 || definition.requiresConsent === true,
+      statementHash: definition.statementHash ?? null,
+      // The answers as sent, masks included. When maskedKeys is not empty
+      // these are not yet a valid payload: applyOne puts the stored answers
+      // back and validates the result against `definition` before anything
+      // is compared or written.
+      payload: item.payload,
+      payloadText: maskedKeys.length === 0 ? payload.value.payloadText : null,
+      maskedKeys,
+      definition,
     },
   };
 }
@@ -442,4 +490,85 @@ export function isShortCodeDuplicate(error) {
     error?.code === "ER_DUP_ENTRY" &&
     /uq_records_org_short_code/.test(String(error.sqlMessage ?? error.message ?? ""))
   );
+}
+
+// ---------------------------------------------------------------------------
+// Consent
+//
+// Read from the insert alone, like the short code: the block a record was
+// created with is the household's answer at the doorstep, and nothing a later
+// push carries can change it.
+//
+// Two checks, at the two moments a record could end up on a consent-required
+// version without a consent block:
+//
+//   insert   the block must be valid for THIS version's statement
+//            (checkConsentBlock): given, verbal, the record's own version, the
+//            SHA-256 of the statement that version published.
+//   update   a record may not be moved onto a consent-required version unless
+//            it already carries consent. A phone never changes a record's
+//            version on edit, so this refuses only a hand-made push; without
+//            it, insert on a version that does not ask and update onto one
+//            that does would walk straight round the first check.
+//
+// And one before anything else: a withdrawn record is never written again.
+// ---------------------------------------------------------------------------
+
+function consentMissing(message) {
+  return { outcome: PUSH_OUTCOME.REJECT, reason: REJECT_REASON.CONSENT_MISSING, message };
+}
+
+/**
+ * @param {object} incoming  validateEnvelope's value: { consent, consentRequired,
+ *                           statementHash, formVersion }
+ * @returns {null | { outcome, reason, message }}  null: insert
+ */
+export function insertConsentVerdict(incoming) {
+  if (!incoming.consentRequired) return null;
+  // A consent-required version always has a hash; one without is a definition
+  // that broke the CHECK on form_definitions. Refuse rather than accept a
+  // block nothing can be compared with.
+  if (typeof incoming.statementHash !== "string") {
+    return consentMissing("This form version asks for consent, but the server has no statement for it.");
+  }
+  const problem = checkConsentBlock(incoming.consent, {
+    formVersion: incoming.formVersion,
+    statementHash: incoming.statementHash,
+  });
+  return problem ? consentMissing(problem) : null;
+}
+
+/**
+ * @param {object} incoming  validateEnvelope's value
+ * @param {object} stored    { consent } as locked: null when the record carries none
+ */
+export function updateConsentVerdict(incoming, stored) {
+  if (!incoming.consentRequired) return null;
+  if (stored.consent !== null && stored.consent !== undefined) return null;
+  return consentMissing(
+    "This record was captured without consent and cannot be moved to a form version that requires it."
+  );
+}
+
+/**
+ * A push for a withdrawn record, refused whatever it carries.
+ *
+ * Asked before mayWrite, but only within the caller's organisation: a phone
+ * that holds the record (a worker since moved to another area, say) must still
+ * be told to delete it, which "forbidden" would never do — and telling someone
+ * who already holds a copy that it was withdrawn says nothing they could not
+ * read off their own phone. Another organisation's record is still "forbidden",
+ * from mayWrite.
+ *
+ * @param {object} actor   { organizationId }
+ * @param {object|null} stored  { organizationId, consentWithdrawnAt }
+ */
+export function consentWithdrawnVerdict(actor, stored) {
+  if (!stored || stored.organizationId !== actor.organizationId) return null;
+  if (stored.consentWithdrawnAt === null || stored.consentWithdrawnAt === undefined) return null;
+  return {
+    outcome: PUSH_OUTCOME.REJECT,
+    reason: REJECT_REASON.CONSENT_WITHDRAWN,
+    message: "The household withdrew consent and this record was erased. It has been removed from this phone.",
+  };
 }

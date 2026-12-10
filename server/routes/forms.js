@@ -36,6 +36,8 @@ router.get(
               match_name_field     AS matchNameField,
               match_phone_field    AS matchPhoneField,
               match_location_field AS matchLocationField,
+              requires_consent     AS requiresConsent,
+              consent_statement    AS consentStatement,
               DATE_FORMAT(published_at, '${SERVER_TIME_FORMAT}') AS publishedAt
          FROM form_definitions
         WHERE organization_id = ? AND status = 'published'
@@ -44,16 +46,32 @@ router.get(
     );
     // The duplicate check fields travel with the version, so a phone checks a
     // new record against its own records offline, by the rules the server
-    // will use (client/src/duplicates/matchRules.js).
+    // will use (client/src/duplicates/matchRules.js). The consent statement
+    // too, so a worker with no signal can read it out and the phone can hash
+    // exactly the words the server will check against. Sensitive flags are
+    // inside `fields`.
     res.json({
-      forms: rows.map(({ matchNameField, matchPhoneField, matchLocationField, ...form }) => ({
-        ...form,
-        matchFields: {
-          name: matchNameField ?? null,
-          phone: matchPhoneField ?? null,
-          location: matchLocationField ?? null,
-        },
-      })),
+      forms: rows.map(
+        ({
+          matchNameField,
+          matchPhoneField,
+          matchLocationField,
+          requiresConsent,
+          consentStatement,
+          ...form
+        }) => ({
+          ...form,
+          matchFields: {
+            name: matchNameField ?? null,
+            phone: matchPhoneField ?? null,
+            location: matchLocationField ?? null,
+          },
+          consent: {
+            required: requiresConsent === 1,
+            statement: consentStatement ?? null,
+          },
+        })
+      ),
     });
   })
 );

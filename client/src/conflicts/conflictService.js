@@ -63,10 +63,18 @@ export function listConflicts({ status = "open", after = null, limit = 50 } = {}
  * retried resolution that actually landed the first time would be refused as
  * already-resolved anyway. A supervisor pressing the button again is a person
  * deciding to, which is the right way for this particular request to repeat.
+ *
+ * `picks` goes with a merge: { [key]: "server" | "worker" }. This screen only
+ * ever holds masks of sensitive answers, so for those keys the server ignores
+ * whatever the payload says and takes the real value from the side picked
+ * (server/masking/sensitiveFields.js fillSensitiveAnswers).
  */
-export function resolveConflict(conflictId, resolution, payload) {
+export function resolveConflict(conflictId, resolution, payload, picks) {
   return apiFetch(`${CONFLICTS_PATH}/${conflictId}/resolve`, {
     method: "POST",
-    body: payload === undefined ? { resolution } : { resolution, payload },
+    body:
+      payload === undefined
+        ? { resolution }
+        : { resolution, payload, ...(picks ? { picks } : {}) },
   });
 }

@@ -46,6 +46,12 @@ CREATE TABLE users (
   -- so moving a worker takes effect without a new sign-in.
   area_id         CHAR(36)     NULL,
   is_active       TINYINT(1)   NOT NULL DEFAULT 1,
+  -- This user's recovery key, AES-256-GCM under RECOVERY_MASTER_KEY
+  -- ("v1:iv:ct:tag", base64). Made at the first online sign-in after
+  -- migration 013 and never changed. Sent only with a successful online
+  -- sign-in by an active user; a phone uses it to rewrap its data key after a
+  -- password reset. See server/auth/recoveryKeys.js.
+  recovery_key_enc VARCHAR(160) CHARACTER SET ascii NULL,
   last_login_at   DATETIME(3)  NULL,
   created_at      DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at      DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
@@ -126,10 +132,18 @@ CREATE TABLE records (
   form_type       VARCHAR(64)  NOT NULL,          -- one table holds several survey kinds until the form builder lands
   form_version    INT          NOT NULL DEFAULT 1, -- which revision of that form produced the payload
   payload         JSON         NOT NULL,          -- the answers, shaped by form_type + form_version
+  -- The household's recorded consent, set by the push that inserts a record on
+  -- a consent-required form version and never changed after. NULL when the
+  -- form did not ask. See migrations/012_consent_and_masking.sql.
+  consent         JSON         NULL,
   version         INT          NOT NULL DEFAULT 1,
   created_at      DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at      DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   deleted_at      DATETIME(3)  NULL,
+  -- Consent withdrawn and the record erased: a tombstone with payload {}. A
+  -- push for it is refused as consent_withdrawn; a phone pulling it deletes its
+  -- copy. See consent/withdrawConsent.js.
+  consent_withdrawn_at DATETIME(3) NULL,
   PRIMARY KEY (id),
   -- A code names one record in an organisation. A second insert with the same
   -- code is refused as short_code_conflict.
@@ -152,7 +166,10 @@ CREATE TABLE records (
   CONSTRAINT fk_records_area FOREIGN KEY (organization_id, area_id)
     REFERENCES areas (organization_id, id) ON DELETE RESTRICT,
   CONSTRAINT fk_records_updated_by FOREIGN KEY (updated_by)
-    REFERENCES users (id) ON DELETE RESTRICT
+    REFERENCES users (id) ON DELETE RESTRICT,
+  -- A withdrawn record is always a tombstone.
+  CONSTRAINT chk_records_withdrawn_deleted
+    CHECK (consent_withdrawn_at IS NULL OR deleted_at IS NOT NULL)
 ) ENGINE=InnoDB;
 
 -- ============================================================
@@ -252,6 +269,11 @@ CREATE TABLE record_conflicts (
 -- household's name, phone and location, or NULL. See
 -- migrations/011_duplicates.sql.
 --
+-- requires_consent, consent_statement: whether a new record on this version
+-- must carry the household's consent, and the words read out to them. A field
+-- in `fields` may carry "sensitive": true, which the supervisor and admin APIs
+-- mask. See migrations/012_consent_and_masking.sql.
+--
 -- A fresh install gets household_survey version 1 from `npm run seed`
 -- (db/demoData.js); an existing database got it from migration 006.
 -- ============================================================
@@ -266,6 +288,8 @@ CREATE TABLE form_definitions (
   match_name_field     VARCHAR(64) NULL,          -- a text field's key, or NULL
   match_phone_field    VARCHAR(64) NULL,          -- a text or number field's key, or NULL
   match_location_field VARCHAR(64) NULL,          -- a location field's key, or NULL
+  requires_consent  TINYINT(1) NOT NULL DEFAULT 0,
+  consent_statement TEXT CHARACTER SET utf8mb4 NULL, -- NFC, trimmed; what the worker reads out
   status          ENUM('draft','published') NOT NULL DEFAULT 'draft',
   created_by      CHAR(36)     NULL,
   created_at      DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
@@ -278,7 +302,9 @@ CREATE TABLE form_definitions (
   CONSTRAINT fk_form_definitions_user FOREIGN KEY (created_by)
     REFERENCES users (id) ON DELETE RESTRICT,
   CONSTRAINT chk_form_definitions_published
-    CHECK ((status = 'published') = (published_at IS NOT NULL))
+    CHECK ((status = 'published') = (published_at IS NOT NULL)),
+  CONSTRAINT chk_form_definitions_consent
+    CHECK (requires_consent = 0 OR (consent_statement IS NOT NULL AND CHAR_LENGTH(consent_statement) > 0))
 ) ENGINE=InnoDB;
 
 -- ============================================================
@@ -413,4 +439,63 @@ CREATE TABLE duplicate_flags (
     CHECK ((status = 'open') = (decided_at IS NULL)),
   CONSTRAINT chk_duplicate_flags_removed
     CHECK ((status = 'resolved') = (removed_record_id IS NOT NULL))
+) ENGINE=InnoDB;
+
+-- ============================================================
+-- Consent and access to sensitive answers: two append-only logs. See
+-- migrations/012_consent_and_masking.sql.
+--
+-- consent_events: "given" when a consent-carrying record is inserted,
+-- "withdrawn" when a supervisor withdraws it and the record is erased.
+-- sensitive_access_log: every reveal of a masked answer, and every admin
+-- export with sensitive fields, written before the value is sent.
+-- ============================================================
+CREATE TABLE consent_events (
+  id              CHAR(36)     NOT NULL,
+  organization_id CHAR(36)     NOT NULL,
+  record_id       CHAR(36)     NOT NULL,
+  event           ENUM('given','withdrawn') NOT NULL,
+  actor_id        CHAR(36)     NOT NULL,          -- the pusher (given) or the supervisor (withdrawn)
+  method          VARCHAR(16)  NULL,              -- 'verbal' for given
+  form_version    INT          NULL,              -- the version consent was given for
+  statement_hash  CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  reason          VARCHAR(500) CHARACTER SET utf8mb4 NULL, -- required for withdrawn
+  occurred_at     DATETIME(3)  NOT NULL,          -- the server's clock
+  PRIMARY KEY (id),
+  KEY idx_consent_events_record (record_id, occurred_at),
+  KEY idx_consent_events_org (organization_id, occurred_at),
+  CONSTRAINT fk_consent_events_record FOREIGN KEY (record_id)
+    REFERENCES records (id) ON DELETE RESTRICT,
+  CONSTRAINT fk_consent_events_org FOREIGN KEY (organization_id)
+    REFERENCES organizations (id) ON DELETE RESTRICT,
+  CONSTRAINT fk_consent_events_actor FOREIGN KEY (actor_id)
+    REFERENCES users (id) ON DELETE RESTRICT,
+  CONSTRAINT chk_consent_events_withdrawn_reason
+    CHECK (event = 'given' OR (reason IS NOT NULL AND CHAR_LENGTH(reason) > 0))
+) ENGINE=InnoDB;
+
+CREATE TABLE sensitive_access_log (
+  id              CHAR(36)     NOT NULL,
+  organization_id CHAR(36)     NOT NULL,
+  user_id         CHAR(36)     NOT NULL,          -- who saw it, from the verified token
+  action          ENUM('reveal','export') NOT NULL,
+  record_id       CHAR(36)     NULL,              -- reveal: whose answer
+  field_key       VARCHAR(64)  NULL,              -- reveal: which answer
+  form_type       VARCHAR(64)  NOT NULL,          -- the record's form, or the exported one
+  reason          VARCHAR(200) CHARACTER SET utf8mb4 NOT NULL,
+  accessed_at     DATETIME(3)  NOT NULL,          -- NOW(3) when it was written
+  PRIMARY KEY (id),
+  KEY idx_access_log_org_time (organization_id, accessed_at, id),
+  KEY idx_access_log_org_user_time (organization_id, user_id, accessed_at, id),
+  KEY idx_access_log_record (record_id),
+  CONSTRAINT fk_access_log_org FOREIGN KEY (organization_id)
+    REFERENCES organizations (id) ON DELETE RESTRICT,
+  CONSTRAINT fk_access_log_user FOREIGN KEY (user_id)
+    REFERENCES users (id) ON DELETE RESTRICT,
+  CONSTRAINT fk_access_log_record FOREIGN KEY (record_id)
+    REFERENCES records (id) ON DELETE RESTRICT,
+  CONSTRAINT chk_access_log_reveal_names_field
+    CHECK ((action = 'reveal') = (record_id IS NOT NULL AND field_key IS NOT NULL)),
+  CONSTRAINT chk_access_log_reason
+    CHECK (CHAR_LENGTH(reason) BETWEEN 3 AND 200)
 ) ENGINE=InnoDB;

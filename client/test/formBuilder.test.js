@@ -39,8 +39,8 @@ const DRAFT = { ...V2, id: "d3", version: 3, status: "draft" };
 describe("publishedKeyTypes", () => {
   test("lists every key any published version used, removed ones included; drafts do not count", () => {
     const keys = publishedKeyTypes([V1, V2, DRAFT, { ...DRAFT, formType: "other" }], "household_survey");
-    assert.deepEqual(keys.get("memberCount"), { type: "number", version: 1 });
-    assert.deepEqual(keys.get("waterSource"), { type: "select", version: 2 });
+    assert.deepEqual(keys.get("memberCount"), { type: "number", version: 1, sensitive: false });
+    assert.deepEqual(keys.get("waterSource"), { type: "select", version: 2, sensitive: false });
     assert.equal(keys.size, HOUSEHOLD_SURVEY_V1.fields.length);
   });
 });
@@ -272,5 +272,51 @@ describe("fileServerErrors and moveField", () => {
     assert.deepEqual(moveField(fields, 0, -1), fields);
     assert.deepEqual(moveField(fields, 2, 1), fields);
     assert.deepEqual(moveField(fields, 0, 1), ["b", "a", "c"]);
+  });
+});
+
+describe("consent and sensitive fields", () => {
+  const STATEMENT = "आम्ही तुमच्या कुटुंबाविषयी काही प्रश्न विचारू.";
+
+  test("a draft's consent settings round-trip to what is sent", () => {
+    const editor = toEditor(
+      { ...DRAFT, consent: { required: true, statement: STATEMENT } },
+      publishedKeyTypes([V1, V2], "household_survey")
+    );
+    assert.deepEqual(editor.consent, { required: true, statement: STATEMENT });
+    assert.deepEqual(toDefinitionBody(editor).consent, { required: true, statement: STATEMENT });
+  });
+
+  test("a draft from before consent asks nothing", () => {
+    const editor = toEditor(DRAFT, publishedKeyTypes([V1, V2], "household_survey"));
+    assert.deepEqual(toDefinitionBody(editor).consent, { required: false, statement: "" });
+  });
+
+  test("a ticked field is sent as sensitive; an unticked one says nothing", () => {
+    const field = { ...newEditorField(), key: "phone", label: "Phone", type: "text", sensitive: true };
+    assert.equal(toDefinitionField(field).sensitive, true);
+    assert.equal("sensitive" in toDefinitionField({ ...field, sensitive: false }), false);
+  });
+
+  test("a key a published version marked sensitive stays marked", () => {
+    const marked = {
+      ...V2,
+      id: "d4",
+      version: 3,
+      fields: V2.fields.map((f) => (f.key === "householdName" ? { ...f, sensitive: true } : f)),
+    };
+    const keyTypes = publishedKeyTypes([V1, V2, marked], "household_survey");
+    assert.equal(keyTypes.get("householdName").sensitive, true);
+    assert.equal(keyTypes.get("memberCount").sensitive, false);
+    // A later draft copied without the flag still comes back marked.
+    const editor = toEditor({ ...DRAFT, version: 4 }, keyTypes);
+    const name = editor.fields.find((f) => f.key === "householdName");
+    assert.equal(name.sensitive, true);
+    assert.equal(toDefinitionBody(editor).fields.find((f) => f.key === "householdName").sensitive, true);
+  });
+
+  test("the preview never needs the flag", () => {
+    const editor = toEditor(DRAFT, publishedKeyTypes([V1, V2], "household_survey"));
+    assert.equal(toPreviewDefinition(editor).fields.length, editor.fields.length);
   });
 });

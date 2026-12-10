@@ -278,14 +278,23 @@ describe("validateEnvelope", () => {
     assert.equal(result.error, undefined);
     assert.deepEqual(Object.keys(result.value).sort(), [
       "baseVersion",
+      // The consent block as sent (judged on insert only), and what the
+      // version asks, from the server's own definition.
+      "consent",
+      "consentRequired",
+      // The server's own definition, and which sensitive answers arrived as
+      // masks: both derived here, neither read off the wire as such.
+      "definition",
       "deleted",
       "deviceId",
       "formType",
       "formVersion",
       "id",
+      "maskedKeys",
       "payload",
       "payloadText",
       "shortCode",
+      "statementHash",
     ]);
     assert.equal(result.value.payloadText, JSON.stringify(result.value.payload));
   });

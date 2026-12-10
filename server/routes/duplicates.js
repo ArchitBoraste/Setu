@@ -14,6 +14,8 @@ import {
 } from "../duplicates/duplicateRules.js";
 import { OPEN_PAIR_LIVE_SQL, PAIR_RECORDS_JOIN } from "../duplicates/duplicateSql.js";
 import { detectAfterWrites } from "../duplicates/duplicateDetection.js";
+import { loadSensitiveFields } from "../masking/sensitiveFields.js";
+import { toQueueItem } from "../duplicates/duplicateViews.js";
 
 // Possible duplicate households: the supervisor's queue and its two decisions.
 //
@@ -104,51 +106,6 @@ function queueSql(status) {
    LIMIT ?`;
 }
 
-function toSide(row, alias) {
-  return {
-    id: row[`${alias}Id`],
-    shortCode: row[`${alias}ShortCode`],
-    formType: row[`${alias}FormType`],
-    formVersion: row[`${alias}FormVersion`],
-    payload: row[`${alias}Payload`],
-    version: row[`${alias}Version`],
-    areaName: row[`${alias}AreaName`],
-    createdByName: row[`${alias}CreatedByName`],
-    updatedByName: row[`${alias}UpdatedByName`],
-    createdAt: row[`${alias}CreatedAt`],
-    updatedAt: row[`${alias}UpdatedAt`],
-    deletedAt: row[`${alias}DeletedAt`],
-    hasOpenConflict: row[`${alias}HasOpenConflict`] === 1,
-  };
-}
-
-function toQueueItem(row) {
-  return {
-    id: row.id,
-    status: row.status,
-    score: Number(row.score),
-    reasons: row.reasons,
-    createdAt: row.createdAt,
-    decidedAt: row.decidedAt,
-    decidedByName: row.decidedByName,
-    // The record whose write found the pair, and the one it looked like.
-    record: toSide(row, "a"),
-    candidate: toSide(row, "b"),
-    // What a removal replaced with a tombstone, kept because records keeps
-    // no history. Null unless resolved.
-    removed:
-      row.removedRecordId === null
-        ? null
-        : {
-            recordId: row.removedRecordId,
-            version: row.removedVersion,
-            formType: row.removedFormType,
-            formVersion: row.removedFormVersion,
-            payload: row.removedPayload,
-          },
-  };
-}
-
 router.get(
   "/",
   requireSupervisor,
@@ -191,10 +148,11 @@ router.get(
     const hasMore = rows.length > pageSize;
     const page = hasMore ? rows.slice(0, pageSize) : rows;
     const last = page[page.length - 1];
+    const byForm = await loadSensitiveFields(pool, req.user.organizationId);
 
     res.json({
       status,
-      items: page.map(toQueueItem),
+      items: page.map((row) => toQueueItem(row, byForm)),
       hasMore,
       nextCursor: hasMore && last ? { createdAt: last.createdAt, id: last.id } : null,
     });

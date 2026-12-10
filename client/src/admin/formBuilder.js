@@ -47,7 +47,17 @@ export function publishedKeyTypes(definitions, formType) {
     .filter((def) => def.formType === formType && def.status === "published")
     .sort((a, b) => a.version - b.version);
   for (const def of published) {
-    for (const field of def.fields) keys.set(field.key, { type: field.type, version: def.version });
+    for (const field of def.fields) {
+      // sensitive sticks: once a published version marks a key, every later
+      // version must too (the server's checkKeyStability refuses otherwise),
+      // so the builder shows the box ticked and locked.
+      const wasSensitive = keys.get(field.key)?.sensitive === true;
+      keys.set(field.key, {
+        type: field.type,
+        version: def.version,
+        sensitive: wasSensitive || field.sensitive === true,
+      });
+    }
   }
   return keys;
 }
@@ -71,6 +81,8 @@ export function toEditorField(field, keyTypes, uid = mintUid()) {
     options: (field.options ?? []).join("\n"),
     maxLength: asText(field.maxLength),
     multiline: field.multiline === true,
+    // Masked on every supervisor screen and export unless revealed, logged.
+    sensitive: field.sensitive === true || keyTypes.get(field.key)?.sensitive === true,
   };
 }
 
@@ -103,6 +115,12 @@ export function toEditor(draft, keyTypes) {
     version: draft.version,
     title: draft.title,
     fields,
+    // Whether a new record asks the household first, and what the worker
+    // reads out. Part of the version, like the fields.
+    consent: {
+      required: draft.consent?.required === true,
+      statement: draft.consent?.statement ?? "",
+    },
     followUpUid: uidOf(draft.followUpField),
     matchUids: {
       name: uidOf(draft.matchFields?.name),
@@ -225,6 +243,8 @@ export function toDefinitionField(field) {
     out.maxLength = numberOrRaw(field.maxLength);
     out.multiline = field.multiline;
   }
+  // Sent only when ticked: the server keeps it only when true.
+  if (field.sensitive === true) out.sensitive = true;
   return out;
 }
 
@@ -241,6 +261,12 @@ export function toDefinitionBody(editor) {
   return {
     title: editor.title,
     fields: editor.fields.map(toDefinitionField),
+    // The statement as typed, in any script; the server trims and
+    // NFC-normalises it, and the phone hashes what the server publishes.
+    consent: {
+      required: editor.consent?.required === true,
+      statement: editor.consent?.statement ?? "",
+    },
     followUpField: keyOf(editor.followUpUid),
     matchFields: {
       name: keyOf(match.name),

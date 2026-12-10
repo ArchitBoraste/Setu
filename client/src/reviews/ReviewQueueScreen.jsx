@@ -6,6 +6,9 @@ import { useFormCatalog } from "../forms/useFormCatalog.js";
 import { refreshForms } from "../sync/formSync.js";
 import AnswerValue from "../forms/AnswerValue.jsx";
 import { getRecordForReview, listReviewQueue, submitReview } from "./reviewService.js";
+import RevealField from "../masking/RevealField.jsx";
+import { withdrawConsent } from "../masking/revealService.js";
+import { WITHDRAWAL_REASON, withdrawalReasonProblem } from "../consent/consentRules.js";
 import {
   MAX_REMARKS_LENGTH,
   REVIEW_DECISION,
@@ -27,6 +30,11 @@ import {
 //
 // Remarks are a person's free text about somebody's work, and they are shown
 // as text, always: React escapes them, and nothing here builds markup from them.
+//
+// Sensitive answers arrive masked (server/reviews/reviewViews.js) and are
+// shown masked, each with a Reveal that asks the server, with a reason it
+// logs. Withdrawing a household's consent is here too, on the record view: it
+// is a supervisor's decision about one record, made online, like a review.
 
 const OFFLINE_MESSAGE = "Reviewing records needs an internet connection.";
 
@@ -185,6 +193,101 @@ function QueueCard({ item, catalog, onOpen }) {
   );
 }
 
+/** How the household's consent was recorded, when the form asked for it. */
+function ConsentLine({ record }) {
+  if (record.consentWithdrawnAt) {
+    return (
+      <p style={styles.notice("warn")}>
+        The household withdrew consent ({shortTime(record.consentWithdrawnAt)}, server time). Its
+        answers were erased here, in conflicts, duplicate flags and review remarks, and are
+        removed from every phone at its next sync.
+      </p>
+    );
+  }
+  const consent = record.consent;
+  if (!consent) return null;
+  return (
+    <p style={styles.muted}>
+      Consent given ({consent.method}) on form v{consent.formVersion}, {consent.capturedAt.slice(0, 10)}{" "}
+      by the phone&apos;s clock.
+    </p>
+  );
+}
+
+/**
+ * Withdrawing a household's consent: an erasure, confirmed with a reason.
+ * Inline rather than window.confirm(), because the consequence needs saying.
+ */
+function WithdrawConsent({ record, busy, onWithdrawn, setBusy }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState(null);
+  const problem = withdrawalReasonProblem(reason);
+
+  async function submit() {
+    if (problem) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const answer = await withdrawConsent(record.id, reason.trim());
+      onWithdrawn(answer);
+    } catch (err) {
+      if (err instanceof ApiError && err.body?.reason === "already_withdrawn") {
+        onWithdrawn(null);
+      } else {
+        setError(describe(err));
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!open) {
+    return (
+      <p>
+        <button type="button" onClick={() => setOpen(true)} disabled={busy}>
+          Withdraw consent…
+        </button>
+      </p>
+    );
+  }
+  return (
+    <div style={{ ...styles.notice("warn"), margin: "0.75rem 0" }}>
+      <p style={{ marginTop: 0 }}>
+        <strong>Withdraw this household&apos;s consent?</strong> Its answers are erased on the
+        server: this record, any conflict copies, duplicate flags that name it, and review
+        remarks. Every phone deletes its copy at its next sync, including edits not yet sent.
+        The record&apos;s code and the fact that consent was given and withdrawn are kept. This
+        cannot be undone.
+      </p>
+      <label style={{ display: "block", fontSize: 14, textAlign: "left" }}>
+        Reason ({WITHDRAWAL_REASON.min}–{WITHDRAWAL_REASON.max} characters, kept in the consent
+        log). Do not write the household&apos;s details here.
+        <textarea
+          style={styles.textarea}
+          rows={2}
+          value={reason}
+          onChange={(event) => setReason(event.target.value)}
+          disabled={busy}
+        />
+      </label>
+      {error && (
+        <p role="alert" style={{ ...styles.over, fontSize: 14 }}>
+          {error}
+        </p>
+      )}
+      <p style={{ marginBottom: 0 }}>
+        <button type="button" onClick={submit} disabled={busy || problem !== null}>
+          Withdraw consent and erase
+        </button>{" "}
+        <button type="button" onClick={() => setOpen(false)} disabled={busy}>
+          Cancel
+        </button>
+      </p>
+    </div>
+  );
+}
+
 /**
  * One record, read fresh from the server, and the decision about it.
  *
@@ -299,7 +402,9 @@ function RecordReview({ recordId, catalog, onClose }) {
   const definition = findDefinition(catalog, record.formType, record.formVersion);
   const rows = describeFields([record.payload], [definition]);
   const deleted = record.deletedAt != null;
-  const blocked = deleted || record.hasOpenConflict;
+  const withdrawn = record.consentWithdrawnAt != null;
+  const blocked = deleted || withdrawn || record.hasOpenConflict;
+  const masked = new Set(record.maskedFields ?? []);
   const length = remarksLength(remarks);
   const frozen = busy || loading;
 
@@ -343,14 +448,25 @@ function RecordReview({ recordId, catalog, onClose }) {
             <Fragment key={key}>
               <span style={styles.muted}>{label}</span>
               <span>
-                <AnswerValue field={field} value={record.payload?.[key] ?? null} />
+                {masked.has(key) ? (
+                  <RevealField
+                    recordId={record.id}
+                    fieldKey={key}
+                    field={field}
+                    value={record.payload?.[key] ?? null}
+                  />
+                ) : (
+                  <AnswerValue field={field} value={record.payload?.[key] ?? null} />
+                )}
               </span>
             </Fragment>
           ))
         )}
       </div>
 
-      {deleted ? (
+      <ConsentLine record={record} />
+
+      {withdrawn ? null : deleted ? (
         <p style={styles.notice("warn")}>
           This record was deleted ({shortTime(record.deletedAt)}). There is nothing to review.
         </p>
@@ -392,6 +508,24 @@ function RecordReview({ recordId, catalog, onClose }) {
             </button>
           </p>
         </div>
+      )}
+
+      {!withdrawn && (
+        <WithdrawConsent
+          record={record}
+          busy={frozen}
+          setBusy={setBusy}
+          onWithdrawn={(answer) =>
+            onClose({
+              tone: "ok",
+              text: answer
+                ? `Consent withdrawn for record ${recordName(record.shortCode, record.id)}. Its answers are erased on the server${
+                    answer.conflictsClosed > 0 ? `, ${answer.conflictsClosed} open conflict closed` : ""
+                  }; phones delete their copies at their next sync.`
+                : "Consent for this record had already been withdrawn.",
+            })
+          }
+        />
       )}
 
       {history.length > 0 && (

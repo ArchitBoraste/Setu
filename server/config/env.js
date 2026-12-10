@@ -7,6 +7,7 @@ import {
   isoInZone,
   parseUtcOffset,
 } from "../utils/zonedTime.js";
+import { developmentMasterKey, parseMasterKey } from "../auth/recoveryKeys.js";
 
 // fail at boot if something is missing, instead of getting undefined at runtime
 const required = ["DB_HOST", "DB_USER", "DB_NAME", "JWT_SECRET"];
@@ -51,6 +52,31 @@ if (appZoneOffsetNow !== formatUtcOffset(analyticsUtcOffsetMinutes)) {
   );
 }
 
+// The key every user's recovery key is stored under (see auth/recoveryKeys.js).
+// Refused at boot in production when missing, and anywhere when malformed: a
+// server that came up without it would hand out recovery keys it can never
+// read again, and phones reset under it could not get their data back.
+const isProduction = process.env.NODE_ENV === "production";
+const recoveryMasterKeyText = process.env.RECOVERY_MASTER_KEY?.trim() || "";
+let recoveryMasterKey = null;
+
+if (recoveryMasterKeyText) {
+  recoveryMasterKey = parseMasterKey(recoveryMasterKeyText);
+  if (!recoveryMasterKey) {
+    console.error("RECOVERY_MASTER_KEY must be 32 bytes, written as base64 (44 characters) or 64 hex digits");
+    process.exit(1);
+  }
+} else if (isProduction) {
+  console.error("Missing environment variables: RECOVERY_MASTER_KEY");
+  process.exit(1);
+} else {
+  recoveryMasterKey = developmentMasterKey(process.env.JWT_SECRET);
+  console.warn(
+    "[config] RECOVERY_MASTER_KEY is not set; using a development key derived from JWT_SECRET. " +
+      "Changing JWT_SECRET will make every stored recovery key unreadable."
+  );
+}
+
 export const config = {
   port: Number(process.env.PORT) || 5000,
   db: {
@@ -67,4 +93,5 @@ export const config = {
   },
   appTimeZone,
   analyticsUtcOffsetMinutes,
+  recoveryMasterKey,
 };

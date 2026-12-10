@@ -7,6 +7,7 @@ import { asyncHandler } from "../utils/asyncHandler.js";
 import { BCRYPT_ROUNDS } from "../utils/passwords.js";
 import { SERVER_TIME_FORMAT } from "../sync/serverTime.js";
 import adminFormsRoutes from "./adminForms.js";
+import accessLogRoutes from "./accessLog.js";
 import {
   ADMIN_ERROR,
   isUuid,
@@ -45,6 +46,10 @@ router.use(requireAuth, requireRole("admin"), requireLiveRole("admin"));
 // Form versions. Mounted after the line above, so every forms route is behind
 // the same live admin check; see routes/adminForms.js.
 router.use("/forms", adminFormsRoutes);
+
+// Who revealed or exported sensitive answers. Behind the same live admin
+// check; see routes/accessLog.js.
+router.use("/access-log", accessLogRoutes);
 
 // A failed rule, as the client shows it. INVALID is a bad request; the other
 // two are refusals of a well-formed request because of who is asking or what

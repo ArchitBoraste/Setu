@@ -9,11 +9,15 @@ import {
   REJECT_REASON,
   canonicalJson,
   classifyPush,
+  consentWithdrawnVerdict,
+  insertConsentVerdict,
   isShortCodeDuplicate,
   mayWrite,
   shortCodeVerdict,
+  updateConsentVerdict,
   validateEnvelope,
 } from "../sync/pushRules.js";
+import { statementHash } from "../consent/consentRules.js";
 import {
   PULL_COMMIT_LAG_MS,
   keysetFrom,
@@ -27,6 +31,16 @@ import { SCOPE_KIND, scopeFor } from "../sync/scopeRules.js";
 import { FORM_TYPE_RE, definitionKey } from "../forms/formRules.js";
 import { SERVER_TIME_FORMAT } from "../sync/serverTime.js";
 import { detectAfterWrites } from "../duplicates/duplicateDetection.js";
+import { validatePayload } from "../forms/formRules.js";
+import { sensitiveFieldsOf } from "../masking/maskRules.js";
+import { loadSensitiveFields } from "../masking/sensitiveFields.js";
+import {
+  maskRecordForSync,
+  maskResolutionForSync,
+  masksSyncFor,
+  restoreMaskedAnswers,
+  syncMaskedPayload,
+} from "../masking/syncMasking.js";
 
 const router = express.Router();
 
@@ -59,10 +73,12 @@ const RECORD_COLUMNS = `
   form_type       AS formType,
   form_version    AS formVersion,
   payload,
+  consent,
   version,
   DATE_FORMAT(created_at, '${SERVER_TIME_FORMAT}') AS createdAt,
   DATE_FORMAT(updated_at, '${SERVER_TIME_FORMAT}') AS updatedAt,
-  DATE_FORMAT(deleted_at, '${SERVER_TIME_FORMAT}') AS deletedAt`;
+  DATE_FORMAT(deleted_at, '${SERVER_TIME_FORMAT}') AS deletedAt,
+  DATE_FORMAT(consent_withdrawn_at, '${SERVER_TIME_FORMAT}') AS consentWithdrawnAt`;
 
 // The three decision statuses the client acts on, plus one non-decision.
 const PUSH_STATUS = {
@@ -80,8 +96,10 @@ function rejected(id, reason, message) {
 }
 
 // What the client shows next to its own copy when a push loses a comparison.
-function toServerCopy(stored) {
-  return {
+// For a supervisor or admin, masked like everything else their phone is sent
+// (see masking/syncMasking.js).
+function toServerCopy(actor, shared, stored) {
+  const copy = {
     id: stored.id,
     shortCode: stored.shortCode,
     createdBy: stored.createdBy,
@@ -96,6 +114,21 @@ function toServerCopy(stored) {
     updatedAt: stored.updatedAt,
     deletedAt: stored.deletedAt,
   };
+  return masksSyncFor(actor) ? maskRecordForSync(shared.sensitive, copy) : copy;
+}
+
+/**
+ * The answers an accepted push leaves on a supervisor's or admin's phone: the
+ * record as written, masked, so the household they just captured or edited
+ * does not stay on their phone in full. Nothing for a field worker, or when
+ * nothing was masked; the phone then keeps what it sent.
+ */
+function maskedEcho(actor, shared, formType, payload) {
+  if (!masksSyncFor(actor)) return {};
+  const masked = syncMaskedPayload(shared.sensitive, formType, payload);
+  return masked.maskedFields.length > 0
+    ? { payload: masked.payload, maskedFields: masked.maskedFields }
+    : {};
 }
 
 /**
@@ -213,13 +246,23 @@ async function fileConflict(conn, actor, stored, incoming) {
  * already looked up, and the writes this push committed, which duplicate
  * detection reads once the device has its answer.
  */
-async function applyOne(conn, actor, incoming, shared) {
+async function applyOne(conn, actor, sent, shared) {
+  let incoming = sent;
   await conn.beginTransaction();
   try {
     const [[stored]] = await conn.query(
       `SELECT ${RECORD_COLUMNS} FROM records WHERE id = ? FOR UPDATE`,
       [incoming.id]
     );
+
+    // Before anything else, the base version included: a withdrawn record is
+    // never written again, and the phone that sent this deletes its copy when
+    // it hears why (see consentWithdrawnVerdict in sync/pushRules.js).
+    const withdrawn = consentWithdrawnVerdict(actor, stored);
+    if (withdrawn) {
+      await conn.rollback();
+      return rejected(incoming.id, withdrawn.reason, withdrawn.message);
+    }
 
     if (stored && !mayWrite(actor, stored)) {
       await conn.rollback();
@@ -230,6 +273,35 @@ async function applyOne(conn, actor, incoming, shared) {
         REJECT_REASON.FORBIDDEN,
         "This record belongs to someone else."
       );
+    }
+
+    // A sensitive answer pushed as a mask means "not changed by me": the
+    // answer the server holds goes back in before anything is compared, filed
+    // or written, so no mask is ever stored and a retry still reads as the
+    // same push. An insert has nothing to put back and is refused. See
+    // masking/syncMasking.js.
+    if (incoming.maskedKeys.length > 0) {
+      const restored = restoreMaskedAnswers(
+        incoming.payload,
+        stored ? stored.payload : null,
+        sensitiveFieldsOf(shared.sensitive, incoming.formType)
+      );
+      if (restored.error) {
+        await conn.rollback();
+        return rejected(incoming.id, REJECT_REASON.SENSITIVE_MASKED, restored.error.message);
+      }
+      // Validated whole now, against the version the record claims: the
+      // masked keys were only left out of the envelope's check.
+      const checked = validatePayload(incoming.definition, restored.payload);
+      if (checked.error) {
+        await conn.rollback();
+        return rejected(incoming.id, checked.error.reason, checked.error.message);
+      }
+      incoming = {
+        ...incoming,
+        payload: checked.value.payload,
+        payloadText: checked.value.payloadText,
+      };
     }
 
     const verdict = classifyPush(
@@ -263,7 +335,7 @@ async function applyOne(conn, actor, incoming, shared) {
         id: incoming.id,
         status: PUSH_STATUS.CONFLICT,
         conflictId,
-        server: toServerCopy(stored),
+        server: toServerCopy(actor, shared, stored),
       };
     }
 
@@ -284,7 +356,20 @@ async function applyOne(conn, actor, incoming, shared) {
         areaId: stored.areaId,
         shortCode: stored.shortCode,
         replayed: true,
+        ...maskedEcho(actor, shared, stored.formType, stored.payload),
       };
+    }
+
+    // Consent, read from the insert and from nothing after it, like the short
+    // code below. Judged first: a renumbered code would not fix a missing
+    // consent, and consent_missing is final where short_code_conflict is not.
+    const consentVerdict =
+      verdict.outcome === PUSH_OUTCOME.INSERT
+        ? insertConsentVerdict(incoming)
+        : updateConsentVerdict(incoming, stored);
+    if (consentVerdict) {
+      await conn.rollback();
+      return rejected(incoming.id, consentVerdict.reason, consentVerdict.message);
     }
 
     // The code is read from the insert and from nothing after it (see
@@ -326,12 +411,20 @@ async function applyOne(conn, actor, incoming, shared) {
     const areaId = stored ? stored.areaId : actor.areaId;
 
     if (verdict.outcome === PUSH_OUTCOME.INSERT) {
+      // The consent block as it is kept: only on a version that asks (a block
+      // sent for one that does not is not read), and with capturedBy the
+      // verified pusher — who captured a record is who inserted it, exactly
+      // as created_by below is. The phone's capturedAt stays, informational.
+      const consent = incoming.consentRequired
+        ? { ...incoming.consent, capturedBy: actor.id }
+        : null;
+
       await conn.query(
         `INSERT INTO records
            (id, short_code, organization_id, created_by, area_id, updated_by,
-            device_id, form_type, form_version, payload, version, created_at,
-            updated_at, deleted_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSON), ?, ?, ?, ?)`,
+            device_id, form_type, form_version, payload, consent, version,
+            created_at, updated_at, deleted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSON), CAST(? AS JSON), ?, ?, ?, ?)`,
         [
           incoming.id,
           incoming.shortCode,
@@ -348,12 +441,36 @@ async function applyOne(conn, actor, incoming, shared) {
           incoming.formType,
           incoming.formVersion,
           incoming.payloadText,
+          consent === null ? null : JSON.stringify(consent),
           verdict.version,
           serverNow,
           serverNow,
           deletedAt,
         ]
       );
+
+      // The household's agreement, as an event of its own: records.consent
+      // says what the record was captured with, this says when the server
+      // learned of it and from whom. In the insert's transaction, so a record
+      // carrying consent never exists without its "given".
+      if (consent !== null) {
+        await conn.query(
+          `INSERT INTO consent_events
+             (id, organization_id, record_id, event, actor_id, method,
+              form_version, statement_hash, reason, occurred_at)
+           VALUES (?, ?, ?, 'given', ?, ?, ?, ?, NULL, ?)`,
+          [
+            crypto.randomUUID(),
+            actor.organizationId,
+            incoming.id,
+            actor.id,
+            consent.method,
+            consent.formVersion,
+            consent.statementHash,
+            serverNow,
+          ]
+        );
+      }
     } else {
       await conn.query(
         // updated_at is set EXPLICITLY, and not left to the column's ON UPDATE
@@ -437,6 +554,7 @@ async function applyOne(conn, actor, incoming, shared) {
       // The code the record is known by from now on: the one this insert
       // carried, or for an update the one its insert set.
       shortCode: stored ? stored.shortCode : incoming.shortCode,
+      ...maskedEcho(actor, shared, incoming.formType, incoming.payload),
     };
   } catch (error) {
     await conn.rollback();
@@ -467,16 +585,31 @@ async function loadDefinitions(conn, organizationId, batch) {
   //
   // The match fields ride along for duplicate detection after the push, so it
   // needs no query of its own to know which answers are a name or a phone.
+  // The consent statement is hashed here, once per version per push, so an
+  // insert compares the phone's hash with a string rather than rehashing.
   const [rows] = await conn.query(
     `SELECT form_type AS formType, version, status, fields,
             match_name_field     AS matchNameField,
             match_phone_field    AS matchPhoneField,
-            match_location_field AS matchLocationField
+            match_location_field AS matchLocationField,
+            requires_consent     AS requiresConsent,
+            consent_statement    AS consentStatement
        FROM form_definitions
       WHERE organization_id = ? AND form_type IN (?)`,
     [organizationId, formTypes]
   );
-  return new Map(rows.map((row) => [definitionKey(row.formType, row.version), row]));
+  return new Map(
+    rows.map((row) => [
+      definitionKey(row.formType, row.version),
+      {
+        ...row,
+        statementHash:
+          row.requiresConsent === 1 && typeof row.consentStatement === "string"
+            ? statementHash(row.consentStatement)
+            : null,
+      },
+    ])
+  );
 }
 
 /**
@@ -493,7 +626,7 @@ async function installPrefix(conn, shared, deviceId) {
 }
 
 async function pushOne(conn, actor, item, definitions, shared) {
-  const envelope = validateEnvelope(item, definitions);
+  const envelope = validateEnvelope(item, definitions, shared.sensitive);
   if (envelope.error) {
     // id may be absent or garbage here, which is why it is echoed as-is: the
     // client matches results back to rows by it, and inventing one would orphan
@@ -568,7 +701,11 @@ router.post(
       // The caller's organisation from the verified token: a record is only
       // ever checked against its own organisation's forms.
       const definitions = await loadDefinitions(conn, req.user.organizationId, batch);
-      const shared = { prefixes: new Map(), writes: [] };
+      // Which answers are sensitive, for every form type of the organisation:
+      // a mask in a push is recognised by them, and a supervisor's answers
+      // are masked by them. One small query per push.
+      const sensitive = await loadSensitiveFields(conn, req.user.organizationId);
+      const shared = { prefixes: new Map(), writes: [], sensitive };
       const results = [];
       for (const item of batch) {
         results.push(await pushOne(conn, req.user, item, definitions, shared));
@@ -619,10 +756,17 @@ const PULL_COLUMNS = `
   r.form_type    AS formType,
   r.form_version AS formVersion,
   r.payload,
+  r.consent,
   r.version,
   DATE_FORMAT(r.created_at, '${SERVER_TIME_FORMAT}') AS createdAt,
   DATE_FORMAT(r.updated_at, '${SERVER_TIME_FORMAT}') AS updatedAt,
-  DATE_FORMAT(r.deleted_at, '${SERVER_TIME_FORMAT}') AS deletedAt`;
+  DATE_FORMAT(r.deleted_at, '${SERVER_TIME_FORMAT}') AS deletedAt,
+  DATE_FORMAT(r.consent_withdrawn_at, '${SERVER_TIME_FORMAT}') AS consentWithdrawnAt`;
+
+// consent and consentWithdrawnAt ride on every pulled record. A withdrawn one
+// is a tombstone with payload {}, and consentWithdrawnAt is how a phone tells
+// it from an ordinary deletion: it deletes its own copy outright, unsent work
+// and conflict copies included (client/src/records/consentPurge.js).
 
 // Every column is qualified with r. below: users has its own id and updated_at,
 // and an unqualified one in the window would be ambiguous. The editor join is
@@ -847,8 +991,17 @@ router.get(
           ]);
 
     const hasMore = rows.length > pageSize;
-    const records = hasMore ? rows.slice(0, pageSize) : rows;
-    const last = records[records.length - 1];
+    const page = hasMore ? rows.slice(0, pageSize) : rows;
+    const last = page[page.length - 1];
+
+    // A supervisor's or admin's phone holds the whole organisation, so it is
+    // sent what their screens are shown: sensitive answers masked, with the
+    // keys named. A field worker's page is sent whole. See syncMasking.js.
+    let records = page;
+    if (masksSyncFor(req.user)) {
+      const sensitive = await loadSensitiveFields(pool, req.user.organizationId);
+      records = page.map((row) => maskRecordForSync(sensitive, row));
+    }
 
     res.json({
       records,
@@ -938,10 +1091,12 @@ const RESOLUTION_COLUMNS = `
   r.form_type    AS formType,
   r.form_version AS formVersion,
   r.payload,
+  r.consent,
   r.version,
   DATE_FORMAT(r.created_at, '${SERVER_TIME_FORMAT}') AS createdAt,
   DATE_FORMAT(r.updated_at, '${SERVER_TIME_FORMAT}') AS updatedAt,
-  DATE_FORMAT(r.deleted_at, '${SERVER_TIME_FORMAT}') AS deletedAt`;
+  DATE_FORMAT(r.deleted_at, '${SERVER_TIME_FORMAT}') AS deletedAt,
+  DATE_FORMAT(r.consent_withdrawn_at, '${SERVER_TIME_FORMAT}') AS consentWithdrawnAt`;
 
 // The window and keyset are the pull's, on resolved_at instead of updated_at:
 // exclusive lower edge, inclusive upper edge so consecutive windows tile, and
@@ -1049,10 +1204,14 @@ function toResolutionView(row) {
       formType: row.formType,
       formVersion: row.formVersion,
       payload: row.payload,
+      consent: row.consent ?? null,
       version: row.version,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
       deletedAt: row.deletedAt,
+      // A withdrawal closes the record's open conflicts, so its resolution
+      // arrives here too; the phone deletes its copy rather than adopt it.
+      consentWithdrawnAt: row.consentWithdrawnAt ?? null,
     },
   };
 }
@@ -1103,8 +1262,16 @@ router.get(
     const page = hasMore ? rows.slice(0, pageSize) : rows;
     const last = page[page.length - 1];
 
+    // Masked for a supervisor or admin, as their record pull is: the record,
+    // the copy that was filed and the copy the decision replaced.
+    let resolutions = page.map(toResolutionView);
+    if (masksSyncFor(req.user)) {
+      const sensitive = await loadSensitiveFields(pool, req.user.organizationId);
+      resolutions = resolutions.map((view) => maskResolutionForSync(sensitive, view));
+    }
+
     res.json({
-      resolutions: page.map(toResolutionView),
+      resolutions,
       serverTime: until,
       scope: scopeView(req.user, scope),
       hasMore,

@@ -62,6 +62,9 @@ export async function startBenchServer({ logFile }) {
     DB_NAME: BENCH_DB,
     PORT: String(BENCH_PORT),
     JWT_SECRET: crypto.randomBytes(32).toString("hex"),
+    // The server refuses to boot in production without one (auth/recoveryKeys.js).
+    // Fresh per run like JWT_SECRET: the bench never recovers a phone's data key.
+    RECOVERY_MASTER_KEY: crypto.randomBytes(32).toString("base64"),
     ACCESS_TOKEN_TTL: BENCH_ACCESS_TOKEN_TTL,
     REFRESH_TOKEN_DAYS: "30",
     NODE_ENV: "production",

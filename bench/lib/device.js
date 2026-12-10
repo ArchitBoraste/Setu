@@ -688,6 +688,10 @@ export class SimDevice {
       formType: remote.formType,
       formVersion: remote.formVersion,
       payload: remote.payload,
+      // Always [] here: the bench's devices are field workers, whose pull is
+      // never masked, so syncEngine's mask re-read (maskRefetchNeeded) never
+      // fires and is not mirrored.
+      maskedFields: Array.isArray(remote.maskedFields) ? remote.maskedFields : [],
       version: remote.version,
       createdAt: previous?.createdAt ?? this.now(),
       localUpdatedAt: this.now(),

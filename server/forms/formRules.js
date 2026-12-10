@@ -5,10 +5,15 @@
 // — it refuses a household visit that should have been kept, or keeps one that
 // the next reader cannot interpret — so every rule is tested with literals.
 //
-// A DEFINITION is { title, fields, followUpField, matchFields }, where each
-// field is
+// A DEFINITION is { title, fields, followUpField, matchFields, consent },
+// where each field is
 //
-//   { key, label, type, required, ...type-specific }
+//   { key, label, type, required, sensitive?, ...type-specific }
+//
+// sensitive (any type) marks an answer the supervisor and admin APIs mask
+// until someone reveals it with a reason (server/masking/maskRules.js). Once a
+// key is sensitive in a published version it stays sensitive: see
+// checkKeyStability.
 //
 //   text      maxLength (optional, at most MAX_STRING_LENGTH), multiline (a
 //             display hint: a textarea instead of a one-line input)
@@ -31,6 +36,10 @@
 // per role for the same reason as followUpField, and no field in two roles.
 // See server/duplicates/matchRules.js.
 //
+// consent is { required, statement }: whether a worker reads the statement to
+// the household and records their agreement before a NEW record on this
+// version is saved. See server/consent/consentRules.js.
+//
 // An unanswered field is null, or absent, for every type. "Nobody answered"
 // and "answered zero / no" are different facts about a household.
 //
@@ -49,6 +58,7 @@
 // captured under version 2, because those are read against version 2.
 
 import { Buffer } from "node:buffer";
+import { checkConsentSettings } from "../consent/consentRules.js";
 
 export const FIELD_TYPES = Object.freeze(["text", "number", "date", "select", "yesno", "location"]);
 
@@ -116,7 +126,7 @@ const TYPE_PROPS = {
   location: [],
 };
 
-const COMMON_PROPS = ["key", "label", "type", "required"];
+const COMMON_PROPS = ["key", "label", "type", "required", "sensitive"];
 
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -159,7 +169,7 @@ function checkField(field) {
     return { errors: [{ prop: null, message: "Each field must be an object." }] };
   }
 
-  const { key, label, type, required } = field;
+  const { key, label, type, required, sensitive } = field;
 
   if (typeof key !== "string" || !FIELD_KEY_RE.test(key)) {
     fail(
@@ -183,6 +193,9 @@ function checkField(field) {
   if (required !== undefined && typeof required !== "boolean") {
     fail("required", "Required must be true or false.");
   }
+  if (sensitive !== undefined && sensitive !== null && typeof sensitive !== "boolean") {
+    fail("sensitive", "Sensitive must be true or false.");
+  }
 
   const allowed = new Set([...COMMON_PROPS, ...TYPE_PROPS[type]]);
   for (const prop of Object.keys(field)) {
@@ -193,6 +206,9 @@ function checkField(field) {
   }
 
   const value = { key, label: cleanLabel, type, required: required === true };
+  // Present only when it says something, like multiline: a field stored
+  // before masking existed and one left unticked read the same.
+  if (sensitive === true) value.sensitive = true;
   const isSet = (v) => v !== null && v !== undefined;
 
   if (type === "text") {
@@ -386,11 +402,12 @@ function checkMatchFields(matchFields, fields) {
 }
 
 /**
- * A whole definition: { title, fields, followUpField, matchFields }.
+ * A whole definition: { title, fields, followUpField, matchFields, consent }.
  *
- * Returns { value: { title, fields, followUpField, matchFields } } with
- * everything normalised (followUpField null when none is chosen, matchFields
- * with every role present and null when unmarked), or
+ * Returns { value: { title, fields, followUpField, matchFields, consent } }
+ * with everything normalised (followUpField null when none is chosen,
+ * matchFields with every role present and null when unmarked, consent as
+ * { required, statement|null }), or
  *   { error: { reason, message, errors: [{ index, key, prop, message }] } }
  * listing EVERY problem, not just the first, so the builder can mark each
  * field at once. `index` is the field's position in the array sent (null for
@@ -462,6 +479,11 @@ export function validateDefinition(definition) {
   const match = checkMatchFields(definition.matchFields, fields);
   if (match.errors) errors.push(...match.errors);
 
+  const consent = checkConsentSettings(definition.consent);
+  if (consent.errors) {
+    for (const error of consent.errors) errors.push({ index: null, key: null, ...error });
+  }
+
   if (errors.length > 0) return failDefinition(errors);
   return {
     value: {
@@ -469,6 +491,7 @@ export function validateDefinition(definition) {
       fields: clean,
       followUpField: followUp.value,
       matchFields: match.value,
+      consent: consent.value,
     },
   };
 }
@@ -498,6 +521,12 @@ function failDefinition(errors) {
  * Options, labels, required and ranges may change: each record is validated
  * against its own version, so old answers stay valid.
  *
+ * "Sensitive" may be added in a later version but never taken away. Masking
+ * reads a key as sensitive if ANY published version marks it, so the answers
+ * captured before it was marked are masked too; a draft that unticked it would
+ * be promising to unmask them, which publishing it would not do. Refused here,
+ * where the admin sees why, rather than ignored at read time.
+ *
  * @param {Array<{version, fields}>} published  every published version
  * @param {Array} fields                         the draft's fields, validated
  * @returns {Array<{index, key, prop, message}>} empty when every key is stable
@@ -521,6 +550,19 @@ export function checkKeyStability(published, fields) {
         break;
       }
     }
+    const wasSensitive = ordered.find((earlier) =>
+      earlier.fields.some((f) => f.key === field.key && f.sensitive === true)
+    );
+    if (wasSensitive && field.sensitive !== true) {
+      errors.push({
+        index,
+        key: field.key,
+        prop: "sensitive",
+        message:
+          `Key ${quote(field.key)} is sensitive in version ${wasSensitive.version}. ` +
+          "A sensitive question stays sensitive, so its answers stay masked in every version.",
+      });
+    }
   });
 
   return errors;
@@ -541,7 +583,7 @@ export function latestPublished(published) {
  * checked against may have moved since.
  *
  * @param {object} args
- * @param {object} args.draft      { title, fields, followUpField, matchFields }
+ * @param {object} args.draft      { title, fields, followUpField, matchFields, consent }
  * @param {Array}  args.published  every published version of the same form type
  */
 export function planPublish({ draft, published }) {
@@ -558,6 +600,7 @@ export function planPublish({ draft, published }) {
       fields: checked.value.fields,
       followUpField: checked.value.followUpField,
       matchFields: checked.value.matchFields,
+      consent: checked.value.consent,
       version: latest === null ? 1 : latest.version + 1,
     },
   };

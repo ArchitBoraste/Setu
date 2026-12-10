@@ -35,6 +35,7 @@ import {
   emptyValues,
   findDefinition,
   isPristine,
+  recordTitle,
   summarise,
   toFormValues,
   toPayload,
@@ -44,6 +45,16 @@ import { EDIT_BLOCK, editBlockReason, seesWholeOrganisation } from "./scope.js";
 import { recordMatchesSearch } from "./recordSearch.js";
 import { describeDuplicate, findLikelyDuplicates } from "../duplicates/localDuplicates.js";
 import { VISIT_GROUP, VISIT_GROUPS, localDateKey, visitsDue } from "./visitsDue.js";
+import ConsentPrompt from "../consent/ConsentPrompt.jsx";
+import { consentRequired } from "../consent/consentRules.js";
+import { deviceSensitiveFields, maskedRecordView } from "../masking/deviceMasking.js";
+import { sensitiveFieldsOf } from "../masking/maskRules.js";
+import {
+  lockedAnswers,
+  lockedDisplay,
+  withLockedAnswers,
+  withoutLockedFields,
+} from "../masking/lockedAnswers.js";
 
 // Temporary capture screen, drawn from the published form definitions this
 // device holds (see forms/formRules.js for which one is used when):
@@ -69,6 +80,11 @@ const nextFormId = () => (lastFormId += 1);
  * The form on screen: which definition it is drawn from, what has been typed,
  * and which record it edits (null for a new one). One object, so a single
  * state update decides all three together — see adoptLatestForm.
+ *
+ * `consent` is the household's answer for this new record: null until asked,
+ * "given" once the worker taps "Consent given (verbal)". A refusal resets the
+ * form, so there is no "refused" state to carry. Only a version that requires
+ * consent asks (consent/consentRules.js); an edit never does.
  */
 function freshForm(catalog) {
   const choice = chooseDefinition({ catalog });
@@ -79,7 +95,16 @@ function freshForm(catalog) {
     editingId: null,
     builtin: Boolean(choice.builtin),
     formId: nextFormId(),
+    consent: null,
+    // Sensitive answers read-only in an edit (masking/lockedAnswers.js):
+    // key -> { value the row holds, text shown }. None on a new record.
+    locked: new Map(),
   };
+}
+
+/** Whether the form on screen still has to ask the household first. */
+function awaitingConsent(form) {
+  return !form.editingId && consentRequired(form.definition) && form.consent !== "given";
 }
 
 /**
@@ -90,7 +115,13 @@ function freshForm(catalog) {
  */
 function adoptLatestForm(current, catalog) {
   if (current.definition && (current.editingId || !isPristine(current.values))) return current;
-  return freshForm(catalog);
+  const next = freshForm(catalog);
+  // Consent was given to THIS version's statement: kept across a refresh that
+  // leaves the version on screen as it was, asked again for a new one.
+  const sameVersion =
+    current.definition?.formType === next.definition?.formType &&
+    current.definition?.version === next.definition?.version;
+  return current.consent && sameVersion ? { ...next, consent: current.consent } : next;
 }
 
 // The side-by-side diff lives in ../components/CompareGrid.jsx, shared with
@@ -154,6 +185,8 @@ const styles = {
   remarks: { whiteSpace: "pre-wrap", overflowWrap: "anywhere", margin: "0.35rem 0" },
   error: { color: "crimson" },
   muted: { color: "#666", fontSize: 14 },
+  // A small inline toggle beside a record's summary, not a full button.
+  linkButton: { fontSize: 13, padding: "0 0.4rem" },
   syncBar: {
     display: "flex",
     alignItems: "center",
@@ -255,6 +288,7 @@ function SurveyForm({ form, problems, onChange, onSubmit, onCancel, busy }) {
         problems={problems}
         onChange={onChange}
         disabled={busy}
+        locked={lockedTexts(form.locked)}
       />
 
       <button type="submit" disabled={busy}>
@@ -267,6 +301,15 @@ function SurveyForm({ form, problems, onChange, onSubmit, onCancel, busy }) {
       )}
     </form>
   );
+}
+
+function lockedTexts(locked) {
+  if (!locked || locked.size === 0) return null;
+  return new Map([...locked].map(([key, entry]) => [key, entry.display]));
+}
+
+function lockedValues(locked) {
+  return new Map([...(locked ?? new Map())].map(([key, entry]) => [key, entry.value]));
 }
 
 /** The record's own form version, or null when this device does not have it. */
@@ -595,10 +638,11 @@ function ShortCode({ record }) {
 }
 
 function RecordRow({
-  record,
+  record: stored,
   review,
   user,
   catalog,
+  sensitive,
   onEdit,
   onDelete,
   onDismiss,
@@ -606,6 +650,13 @@ function RecordRow({
   expanded,
   onToggle,
 }) {
+  // Sensitive answers are hidden on screen until tapped. Local and logged
+  // nowhere: this phone holds them anyway (see masking/deviceMasking.js). Edit
+  // and delete act on the stored row, never on the masked copy.
+  const [revealed, setRevealed] = useState(false);
+  const masked = maskedRecordView(stored, sensitive);
+  const record = revealed ? stored : masked.record;
+
   const isConflict = record.syncState === SYNC_STATE.CONFLICT;
   const isRejected = record.syncState === SYNC_STATE.REJECTED;
   const isPending = record.syncState === SYNC_STATE.PENDING;
@@ -638,6 +689,19 @@ function RecordRow({
         {!definition && " (not on this phone yet — sync to download it)"}
       </span>
       {record.deletedAt && <span style={styles.muted}> · deleted</span>}
+      {masked.hidden && (
+        <>
+          {" "}
+          <button
+            type="button"
+            style={styles.linkButton}
+            onClick={() => setRevealed((shown) => !shown)}
+            aria-pressed={revealed}
+          >
+            {revealed ? "Hide sensitive answers" : "Show sensitive answers"}
+          </button>
+        </>
+      )}
       <br />
       <LocationLines record={record} definition={definition} />
       <Attribution record={record} />
@@ -708,10 +772,10 @@ function RecordRow({
           The rule itself is in assertEditable(): editing here would put the row
           back to PENDING, push it against the same stale base, and conflict
           again, forever. */}
-      <button onClick={() => onEdit(record)} disabled={busy || locked}>
+      <button onClick={() => onEdit(stored)} disabled={busy || locked}>
         Edit
       </button>{" "}
-      <button onClick={() => onDelete(record)} disabled={busy || locked}>
+      <button onClick={() => onDelete(stored)} disabled={busy || locked}>
         Delete
       </button>
       {isConflict && (
@@ -799,7 +863,14 @@ const TAB = { RECORDS: "records", VISITS: "visits" };
  * the same rows and forms as the record list, so it is exactly as offline as
  * the list is: nothing here asks the server anything.
  */
-function VisitsDueList({ due, user, busy, onOpen }) {
+// A visit's title with its sensitive answers hidden, as the record list
+// shows it. Opening the visit opens the record for editing, answers and all.
+function visitTitle(item, catalog, sensitive) {
+  const { record, hidden } = maskedRecordView(item.record, sensitive);
+  return hidden ? recordTitle(record.payload, definitionOf(record, catalog)) : item.title;
+}
+
+function VisitsDueList({ due, user, catalog, sensitive, busy, onOpen }) {
   return (
     <>
       <h3>{visitsHeading(user)}</h3>
@@ -827,7 +898,7 @@ function VisitsDueList({ due, user, busy, onOpen }) {
                       onClick={() => onOpen(item.record)}
                       disabled={busy || Boolean(item.locked)}
                     >
-                      <strong>{item.title}</strong> · {item.dueDate}{" "}
+                      <strong>{visitTitle(item, catalog, sensitive)}</strong> · {item.dueDate}{" "}
                       <span style={styles.muted}>({item.label})</span>
                     </button>
                     {/* Disabled with the reason beside it, as in the record
@@ -880,6 +951,17 @@ function SentBackNotice({ summary, onShow }) {
 function SyncNotice({ summary }) {
   if (!summary) return null;
 
+  if (summary.locked) {
+    return (
+      <p style={styles.notice("warn")}>
+        <strong>Setu is locked, so nothing was synced.</strong> The records on
+        this phone are encrypted, and the key to them is only in memory while
+        Setu is unlocked. Enter your password to unlock, then sync. Nothing was
+        lost.
+      </p>
+    );
+  }
+
   if (summary.needsOnlineSignIn) {
     return (
       <p style={styles.notice("warn")}>
@@ -918,6 +1000,9 @@ function SyncNotice({ summary }) {
   // The pull side. `received` counts rows new to this device rather than
   // everything the window returned, because "12 received" when eleven were
   // already here reads as a problem.
+  if (summary.unreadable) {
+    parts.push(`${summary.unreadable} could not be opened on this phone and were not sent`);
+  }
   if (summary.received) parts.push(`${summary.received} received`);
   if (summary.applied > summary.received) {
     parts.push(`${summary.applied - summary.received} updated`);
@@ -944,6 +1029,13 @@ function SyncNotice({ summary }) {
   if (summary.rejectionsToFix) {
     parts.push(`${summary.rejectionsToFix} sent back for fixing`);
   }
+  // Said once, without naming anyone: the household asked to be erased, and
+  // the phone has done it.
+  if (summary.purged) {
+    parts.push(
+      `${summary.purged} removed from this phone because the household withdrew consent`
+    );
+  }
 
   if (parts.length === 0) {
     // A sync that pushed nothing and received nothing still reached the server,
@@ -960,12 +1052,19 @@ function SyncNotice({ summary }) {
  * "Possible duplicate of K7QM-00042 (Sunita Patil, 30 m away)", with why, and
  * the two ways on. Nothing here can stop the save.
  */
-function DuplicatePrompt({ check, catalog, busy, onOpen, onSaveAnyway }) {
+function DuplicatePrompt({ check, catalog, sensitive, busy, onOpen, onSaveAnyway }) {
   return (
     <div style={styles.notice("warn")} role="alert">
       {check.matches.map((match) => (
         <p key={match.record.id} style={{ margin: "0 0 0.5rem" }}>
-          <strong>{describeDuplicate(match, definitionOf(match.record, catalog))}</strong>
+          {/* The existing household's name masked like the list masks it;
+              "Open existing" opens the record itself. */}
+          <strong>
+            {describeDuplicate(
+              { ...match, record: maskedRecordView(match.record, sensitive).record },
+              definitionOf(match.record, catalog)
+            )}
+          </strong>
           <br />
           <span>{match.reasons.join(" · ")}</span>{" "}
           <button type="button" disabled={busy} onClick={() => onOpen(match.record)}>
@@ -1006,6 +1105,7 @@ export default function CaptureScreen() {
     editingId: null,
     builtin: false,
     formId: 0,
+    consent: null,
   });
   const [tab, setTab] = useState(TAB.RECORDS);
   // This phone's calendar date, "YYYY-MM-DD", which Visits due groups by.
@@ -1173,8 +1273,12 @@ export default function CaptureScreen() {
 
     // Checked here, on the phone, so a mistake is fixed at the household rather
     // than refused by the server at the next sync. The server checks again.
-    const payload = toPayload(definition, values);
-    const found = checkAnswers(definition, payload);
+    // Read-only answers go back exactly as the row held them, and are not
+    // checked here: a mask is no answer of its type, and the server puts its
+    // own answer back in its place.
+    const locked = lockedValues(form.locked);
+    const payload = withLockedAnswers(toPayload(definition, values), locked);
+    const found = checkAnswers(withoutLockedFields(definition, locked), payload);
     setProblems(found);
     if (Object.keys(found).length > 0) return;
 
@@ -1208,6 +1312,10 @@ export default function CaptureScreen() {
           formType: definition.formType,
           formVersion: definition.version,
           payload,
+          // The household's answer, given on this screen before the form was
+          // shown. createRecord refuses a consent-required version without it.
+          definition,
+          consentGiven: form.consent === "given",
         });
       }
       resetForm();
@@ -1243,12 +1351,17 @@ export default function CaptureScreen() {
     }
     setFormNotice(null);
     setProblems({});
+    const kinds = sensitiveFieldsOf(deviceSensitiveFields(catalog), record.formType);
+    const held = lockedAnswers({ definition: choice.definition, record, sensitive: kinds, user });
     setForm({
       definition: choice.definition,
       values: toFormValues(choice.definition, record.payload),
       editingId: record.id,
       builtin: choice.builtin,
       formId: nextFormId(),
+      locked: new Map(
+        [...held].map(([key, value]) => [key, { value, display: lockedDisplay(kinds.get(key), value) }])
+      ),
     });
   };
 
@@ -1269,6 +1382,18 @@ export default function CaptureScreen() {
   const handleCancel = () => {
     setFormNotice(null);
     resetForm();
+  };
+
+  const handleConsentGiven = () => {
+    setFormNotice(null);
+    setForm((current) => ({ ...current, consent: "given" }));
+  };
+
+  // Nothing is saved, and nothing is kept that says this household was asked.
+  // The form is fresh, so the next household is asked again.
+  const handleConsentRefused = () => {
+    resetForm();
+    setFormNotice("Consent refused. Nothing was saved.");
   };
 
   // Confirmed, because on a kept_server resolution this is the last copy of the
@@ -1301,6 +1426,9 @@ export default function CaptureScreen() {
   // Worked out on every render from what is already in memory, so it changes
   // the moment a record is saved or a sync lands, and at midnight.
   const due = visitsDue({ records, catalog, user, today });
+
+  // Which answers the list hides until tapped, from the forms on this phone.
+  const sensitive = deviceSensitiveFields(catalog);
 
   // The same: a fix saved offline takes its record off this list at once.
   const toFix = records.filter((record) => needsFixing(record, reviews.get(record.id) ?? null));
@@ -1356,7 +1484,14 @@ export default function CaptureScreen() {
       </div>
 
       {tab === TAB.VISITS ? (
-        <VisitsDueList due={due} user={user} busy={busy} onOpen={handleOpenVisit} />
+        <VisitsDueList
+          due={due}
+          user={user}
+          catalog={catalog}
+          sensitive={sensitive}
+          busy={busy}
+          onOpen={handleOpenVisit}
+        />
       ) : (
         <>
           <div ref={formTop} />
@@ -1366,13 +1501,21 @@ export default function CaptureScreen() {
             <DuplicatePrompt
               check={duplicateCheck}
               catalog={catalog}
+              sensitive={sensitive}
               busy={busy}
               onOpen={handleOpenExisting}
               onSaveAnyway={handleSaveAnyway}
             />
           )}
 
-          {form.definition ? (
+          {form.definition && awaitingConsent(form) ? (
+            <ConsentPrompt
+              definition={form.definition}
+              onGiven={handleConsentGiven}
+              onRefused={handleConsentRefused}
+              busy={busy}
+            />
+          ) : form.definition ? (
             <>
               <p style={styles.muted}>{formCaption(form)}</p>
               <SurveyForm
@@ -1439,6 +1582,7 @@ export default function CaptureScreen() {
                   review={reviews.get(record.id) ?? null}
                   user={user}
                   catalog={catalog}
+                  sensitive={sensitive}
                   onEdit={handleEdit}
                   onDelete={handleDelete}
                   onDismiss={handleDismissNotice}

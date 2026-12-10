@@ -5,6 +5,7 @@ import { findDefinition, summarise } from "../forms/formRules.js";
 import { useFormCatalog } from "../forms/useFormCatalog.js";
 import { refreshForms } from "../sync/formSync.js";
 import CompareGrid from "../components/CompareGrid.jsx";
+import RevealField from "../masking/RevealField.jsx";
 import { dismissDuplicate, listDuplicates, removeDuplicate } from "./duplicateService.js";
 
 // Temporary duplicates screen, matching the rest of the app: minimal inline
@@ -114,12 +115,21 @@ function PairCard({ item, catalog, busy, onDismiss, onRemove }) {
         {nameOf(right)}: {summarise(right.payload, rightDefinition)} — {sideCaption(right)}
       </p>
 
+      {/* Sensitive answers come masked from the server; each side's Reveal
+          asks for that record's current answer, logged. A deleted record's
+          answer can still be revealed: soft-deleted is not erased. */}
       <CompareGrid
         leftLabel={nameOf(left)}
         rightLabel={nameOf(right)}
         left={left.payload}
         right={right.payload}
         definitions={[leftDefinition, rightDefinition]}
+        maskedKeys={[...new Set([...(left.maskedFields ?? []), ...(right.maskedFields ?? [])])]}
+        renderCell={(side, key, field, value) => {
+          const record = side === "left" ? left : right;
+          if (!(record.maskedFields ?? []).includes(key)) return undefined;
+          return <RevealField recordId={record.id} fieldKey={key} field={field} value={value} />;
+        }}
       />
 
       {open ? (

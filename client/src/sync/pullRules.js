@@ -1,4 +1,7 @@
 import { SYNC_STATE } from "../records/syncState.js";
+import { isWithdrawn } from "../consent/consentRules.js";
+import { canSeeRecord, seesWholeOrganisation } from "../records/scope.js";
+import { isMaskedValue, sensitiveFieldsOf } from "../masking/maskRules.js";
 
 // What to do with one pulled row, given whatever this device already holds for
 // that id.
@@ -26,6 +29,11 @@ export const PULL_ACTION = {
   KEEP_LOCAL_DELETED: "keep_local_deleted",
   // Already applied; the row arrived again inside an overlapping window.
   SKIP: "skip",
+  // The household withdrew consent and the server erased the record. Delete
+  // this device's copy outright: the row, its unsent edits, the conflict copy
+  // beside it, its review. The ONE exception to "never touch a row holding
+  // unsent work" — see classifyPulledRow.
+  PURGE: "purge",
 };
 
 // States meaning "this device is holding something the server has not accepted".
@@ -43,6 +51,21 @@ function hasUnsentWork(local) {
  * @param {object}      remote  the row as the server returned it
  */
 export function classifyPulledRow(local, remote) {
+  // FIRST, before the unsent-work rule below, and the only rule allowed to
+  // come before it.
+  //
+  // Everything else here protects a worker's unsent edit because it is
+  // collected data that exists nowhere else. A withdrawn record's data is
+  // exactly what the household asked to have destroyed: keeping the edit would
+  // keep the answers on this phone, and pushing it would be refused
+  // (consent_withdrawn) whatever its base. So the copy goes, edits included,
+  // whatever state the row is in. A record this phone never held is not
+  // stored even as a tombstone: there is nothing to delete, and a row that
+  // says the household existed is itself what was withdrawn.
+  if (isWithdrawn(remote)) {
+    return { action: PULL_ACTION.PURGE };
+  }
+
   if (!local) {
     // Includes tombstones for rows this device never had. Storing them costs a
     // soft-deleted row that nothing renders, and skipping them would leave the
@@ -144,10 +167,131 @@ export function classifyPulledRow(local, remote) {
   // and rewriting a row this device already holds would churn localUpdatedAt and
   // shuffle the worker's list under them for no reason.
   if (local.syncedVersion !== null && remote.version <= local.syncedVersion) {
+    // The one same-version copy worth taking: the same version with different
+    // answers HIDDEN. A supervisor's pull masks sensitive answers and a
+    // worker's does not, so on a phone either signs in on, the row holds
+    // whichever was pulled last. A supervisor's sync re-masks rows pulled
+    // whole (by a worker, or before masking); a worker's sync takes back the
+    // whole answers a supervisor's pull masked. Only a synced row, only at
+    // its own version: nothing the device has not sent is touched.
+    if (remote.version === local.syncedVersion && !sameMaskedFields(local, remote)) {
+      return { action: PULL_ACTION.OVERWRITE };
+    }
     return { action: PULL_ACTION.SKIP };
   }
 
   return { action: PULL_ACTION.OVERWRITE };
+}
+
+// The keys a copy holds only as masks. Absent on rows stored before masked
+// pulls, and on every row a worker's pull sends: none.
+function maskedFieldsOf(row) {
+  return Array.isArray(row?.maskedFields) ? [...row.maskedFields].sort() : [];
+}
+
+function sameMaskedFields(local, remote) {
+  const a = maskedFieldsOf(local);
+  const b = maskedFieldsOf(remote);
+  return a.length === b.length && a.every((key, index) => key === b[index]);
+}
+
+/**
+ * Does this synced row hold its sensitive answers in the wrong shape for the
+ * signed-in user?
+ *
+ *   a supervisor or admin   a sensitive answer held whole: pulled before
+ *                           masked pulls existed, or by a field worker on this
+ *                           phone. Their pull masks it.
+ *   a field worker          any answer held only as a mask: a supervisor
+ *                           synced on this phone. Their pull sends it whole.
+ *
+ * Unsent rows are never counted: no pull touches them, so counting them would
+ * ask for a full re-read on every sync, for nothing.
+ *
+ * @param {object}  row
+ * @param {object}  args
+ * @param {boolean} args.organisationScope  seesWholeOrganisation(user)
+ * @param {Map}     args.sensitive          formType -> Map(key -> kind), from
+ *                                          the forms on this phone
+ */
+export function heldInWrongShape(row, { organisationScope, sensitive }) {
+  if (!row || row.syncState !== SYNC_STATE.SYNCED) return false;
+  if (!organisationScope) return maskedFieldsOf(row).length > 0;
+
+  const kinds = sensitiveFieldsOf(sensitive, row.formType);
+  const payload = row.payload;
+  if (kinds.size === 0 || payload === null || typeof payload !== "object") return false;
+  const masked = new Set(maskedFieldsOf(row));
+  for (const [key, kind] of kinds) {
+    const value = payload[key];
+    if (value === null || value === undefined || masked.has(key)) continue;
+    if (!isMaskedValue(kind, value)) return true;
+  }
+  return false;
+}
+
+/**
+ * Must this user's next pull read their whole scope again, ignoring the
+ * cursor and the device-id exclusion, so that same-version rows are sent
+ * again and classifyPulledRow can swap their masked and whole answers?
+ *
+ * Yes when any row this user may see is held in the wrong shape for them. A
+ * supervisor's first sync after this change re-masks every row already on
+ * their phone this way, the rows this install captured included; and on a
+ * phone shared between a supervisor and a worker, each one's sync puts the
+ * rows back in the shape their role is sent. That costs one full pull each
+ * time the phone changes hands between the two roles.
+ *
+ * @param {Iterable<object>} rows
+ * @param {object}           user       the signed-in user
+ * @param {Map}              sensitive  formType -> Map(key -> kind)
+ */
+export function maskRefetchNeeded(rows, user, sensitive) {
+  const organisationScope = seesWholeOrganisation(user);
+  for (const row of rows) {
+    if (canSeeRecord(row, user) && heldInWrongShape(row, { organisationScope, sensitive })) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether a row sealed for SOMEONE ELSE must be left exactly as it is: it holds
+ * that person's unsent work, or a resolution notice they have not read. See
+ * db/sealed.js. Another user's sync never touches such a row, except the
+ * consent purge, which deletes it.
+ */
+export function heldForItsOwner(row) {
+  return row.syncState !== SYNC_STATE.SYNCED || row.resolvedNotice != null;
+}
+
+/**
+ * Must this user's next pull read their whole scope again, ignoring the cursor
+ * and the device-id exclusion, because rows they may see are sealed with
+ * another user's key?
+ *
+ * Keys are per user per install (crypto/keyring.js). On a shared phone, the
+ * rows one user's sync brought are sealed with their key, and the next user
+ * cannot open them; the same version will never come again in a delta, and the
+ * device-id exclusion would leave out every row this install pushed. One full
+ * read puts each such row back sealed for the user now signed in. Rows held for
+ * their owner (heldForItsOwner) are never replaced, so they never count.
+ *
+ * The same cost as maskRefetchNeeded, for the same reason: one full pull each
+ * time the phone changes hands.
+ *
+ * @param {Iterable<object>} rows   stored rows (sealed)
+ * @param {object}           user   the signed-in user
+ * @param {string}           keyId  the unlocked key's id
+ */
+export function keyRefetchNeeded(rows, user, keyId) {
+  for (const row of rows) {
+    if (row?.sealedWith && row.sealedWith !== keyId && !heldForItsOwner(row) && canSeeRecord(row, user)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -174,6 +318,10 @@ export const RESOLUTION_ACTION = {
   NOTIFY: "notify",
   // Nothing on this device to update, or nothing it has not already been told.
   SKIP: "skip",
+  // The record's consent was withdrawn: delete this device's copy, as
+  // PULL_ACTION.PURGE does. Withdrawal closes the record's open conflicts, so
+  // the resolution can arrive before the tombstone does.
+  PURGE: "purge",
 };
 
 // ---------------------------------------------------------------------------
@@ -273,6 +421,10 @@ export function classifyResolution(local, resolution, deviceId) {
   // gets no notices for decisions made long before it existed — it never held
   // the versions they replaced.
   if (!local) return { action: RESOLUTION_ACTION.SKIP };
+
+  // Before everything else, like PULL_ACTION.PURGE, and for the same reason:
+  // the conflicted row's copies are what the household asked to have erased.
+  if (isWithdrawn(resolution.record)) return { action: RESOLUTION_ACTION.PURGE };
 
   if (
     local.syncState === SYNC_STATE.CONFLICT &&

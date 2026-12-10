@@ -16,6 +16,8 @@ import {
   LATEST_REVIEW_JOIN,
   REVIEW_STATUS_SQL,
 } from "../reviews/reviewSql.js";
+import { loadSensitiveFields } from "../masking/sensitiveFields.js";
+import { toQueueItem, toRecordReviewView } from "../reviews/reviewViews.js";
 
 // The supervisor's review of captured records: approve, or reject with remarks.
 //
@@ -81,6 +83,8 @@ const RECORD_VIEW_SQL = `
          DATE_FORMAT(r.created_at, '${SERVER_TIME_FORMAT}') AS createdAt,
          DATE_FORMAT(r.updated_at, '${SERVER_TIME_FORMAT}') AS updatedAt,
          DATE_FORMAT(r.deleted_at, '${SERVER_TIME_FORMAT}') AS deletedAt,
+         r.consent,
+         DATE_FORMAT(r.consent_withdrawn_at, '${SERVER_TIME_FORMAT}') AS consentWithdrawnAt,
          EXISTS (SELECT 1 FROM record_conflicts rc
                   WHERE rc.record_id = r.id AND rc.status = 'open') AS hasOpenConflict
     FROM records r
@@ -135,24 +139,12 @@ recordReviewRoutes.get(
     const [rows] = await pool.query(HISTORY_SQL, [id, req.user.organizationId, HISTORY_LIMIT]);
     const history = rows.map(toReviewView);
     const current = currentReview(record, history);
+    // Sensitive answers masked; the screen offers to reveal each one through
+    // POST /api/records/:id/reveal, which logs it.
+    const byForm = await loadSensitiveFields(pool, req.user.organizationId);
 
     res.json({
-      record: {
-        id: record.id,
-        shortCode: record.shortCode ?? null,
-        formType: record.formType,
-        formVersion: record.formVersion,
-        payload: record.payload,
-        version: record.version,
-        areaName: record.areaName ?? null,
-        createdByName: record.createdByName,
-        updatedByName: record.updatedByName ?? null,
-        createdAt: record.createdAt,
-        updatedAt: record.updatedAt,
-        deletedAt: record.deletedAt,
-        // EXISTS comes back as 1/0. The API speaks booleans.
-        hasOpenConflict: Number(record.hasOpenConflict) === 1,
-      },
+      record: toRecordReviewView(record, byForm),
       status: reviewStatus(record, history),
       review: current,
       history,
@@ -345,48 +337,6 @@ const QUEUE_SQL = `
    ORDER BY r.updated_at ASC, r.id ASC
    LIMIT ?`;
 
-function reviewFrom(row, prefix) {
-  if (row[`${prefix}Id`] === null) return null;
-  return {
-    id: row[`${prefix}Id`],
-    recordVersion: row[`${prefix}Version`],
-    decision: row[`${prefix}Decision`],
-    remarks: row[`${prefix}Remarks`],
-  };
-}
-
-function toQueueItem(row) {
-  const review = reviewFrom(row, "review");
-  const last = reviewFrom(row, "lastReview");
-  return {
-    recordId: row.id,
-    shortCode: row.shortCode ?? null,
-    areaName: row.areaName ?? null,
-    formType: row.formType,
-    formVersion: row.formVersion,
-    payload: row.payload,
-    version: row.version,
-    createdByName: row.createdByName,
-    updatedByName: row.updatedByName ?? null,
-    updatedAt: row.updatedAt,
-    status: row.status,
-    hasOpenConflict: Number(row.hasOpenConflict) === 1,
-    // The review that sets the status; null on the pending tab.
-    review: review && {
-      ...review,
-      reviewedByName: row.reviewedByName ?? null,
-      reviewedAt: row.reviewedAt,
-    },
-    // The latest review of any version. On the pending tab, the one a record
-    // came back from: what the supervisor asked to have fixed.
-    lastReview: last && {
-      ...last,
-      reviewedByName: row.lastReviewedByName ?? null,
-      reviewedAt: row.lastReviewedAt,
-    },
-  };
-}
-
 reviewQueueRoutes.get(
   "/",
   requireSupervisor,
@@ -436,10 +386,11 @@ reviewQueueRoutes.get(
     const hasMore = rows.length > pageSize;
     const page = hasMore ? rows.slice(0, pageSize) : rows;
     const last = page[page.length - 1];
+    const byForm = await loadSensitiveFields(pool, req.user.organizationId);
 
     res.json({
       status,
-      records: page.map(toQueueItem),
+      records: page.map((row) => toQueueItem(row, byForm)),
       hasMore,
       nextCursor: hasMore && last ? { updatedAt: last.updatedAt, id: last.id } : null,
     });

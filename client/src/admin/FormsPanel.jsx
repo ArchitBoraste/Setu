@@ -307,12 +307,65 @@ function FieldCard({
         </div>
       )}
 
+      {/* Sensitive: masked for supervisors and in exports unless someone
+          reveals it with a reason, which is logged. Locked once a published
+          version marked it, because the server refuses to unmark a key. */}
+      <div style={{ ...local.inline, marginTop: "0.5rem" }}>
+        <label>
+          <input
+            type="checkbox"
+            checked={field.sensitive}
+            disabled={earlier?.sensitive === true}
+            onChange={(event) => set({ sensitive: event.target.checked })}
+          />{" "}
+          Sensitive — masked on supervisor screens and in exports; revealing it needs a reason
+          {earlier?.sensitive === true && ` (marked in version ${earlier.version}, stays marked)`}
+        </label>
+      </div>
+
       {problems?.map((message) => (
         <p key={message} role="alert" style={local.problem}>
           {message}
         </p>
       ))}
     </li>
+  );
+}
+
+/**
+ * The form's consent settings: whether a new record asks the household first,
+ * and the statement the worker reads out. Any script; the phone shows exactly
+ * what is published.
+ */
+function ConsentSettings({ consent, onChange }) {
+  const set = (patch) => onChange({ ...consent, ...patch });
+  return (
+    <fieldset style={{ ...local.preview, marginTop: "0.75rem" }}>
+      <legend>Consent</legend>
+      <label>
+        <input
+          type="checkbox"
+          checked={consent.required}
+          onChange={(event) => set({ required: event.target.checked })}
+        />{" "}
+        Requires consent — the worker reads the statement below and records the
+        household&apos;s answer before anything is captured. A refusal saves nothing.
+      </label>
+      <label style={{ ...styles.label, marginTop: "0.5rem" }}>
+        Consent statement
+        <textarea
+          style={styles.field}
+          rows={4}
+          value={consent.statement}
+          onChange={(event) => set({ statement: event.target.value })}
+          placeholder="What the worker reads to the household, in their language"
+        />
+      </label>
+      <p style={styles.muted}>
+        Part of this version: once published, the statement cannot be changed. A new
+        version with new wording asks again for every new record.
+      </p>
+    </fieldset>
   );
 }
 
@@ -396,6 +449,11 @@ function DraftEditor({
           onChange={(event) => onChange({ ...editor, title: event.target.value })}
         />
       </label>
+
+      <ConsentSettings
+        consent={editor.consent ?? { required: false, statement: "" }}
+        onChange={(consent) => onChange({ ...editor, consent })}
+      />
 
       {errors.form.map((message) => (
         <p key={message} role="alert" style={local.problem}>

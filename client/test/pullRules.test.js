@@ -503,3 +503,95 @@ describe("pulledMetadataPatch", () => {
     assert.deepEqual(Object.keys(patch), ["areaId"]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Consent withdrawn: PURGE, the one exception to the unsent-work rule
+// ---------------------------------------------------------------------------
+
+describe("a withdrawn record is purged, whatever this device holds", () => {
+  const WITHDRAWN_AT = "2026-12-10 09:00:00.000000";
+  const withdrawn = (overrides = {}) =>
+    remoteRow({
+      version: 9,
+      payload: {},
+      deletedAt: WITHDRAWN_AT,
+      consentWithdrawnAt: WITHDRAWN_AT,
+      ...overrides,
+    });
+
+  const LOCAL_STATES = {
+    "not on this phone": null,
+    synced: localRow(),
+    "a pending edit": localRow({ syncState: SYNC_STATE.PENDING, version: 5 }),
+    "a refused edit": localRow({
+      syncState: SYNC_STATE.REJECTED,
+      syncError: { reason: "invalid", message: "bad" },
+    }),
+    "a conflict with the server's copy beside it": localRow({
+      syncState: SYNC_STATE.CONFLICT,
+      serverConflict: { version: 5, payload: { householdName: "Patil" }, deletedAt: null },
+    }),
+    "a resolution notice keeping an old copy": localRow({
+      resolvedNotice: { resolution: "kept_server", discardedPayload: { householdName: "P" } },
+    }),
+    "another worker's unsent change": localRow({
+      syncState: SYNC_STATE.PENDING,
+      lastEditedBy: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+    }),
+    "a local tombstone": localRow({ deletedAt: TOMBSTONE_AT }),
+  };
+
+  for (const [name, local] of Object.entries(LOCAL_STATES)) {
+    test(`${name}: purge`, () => {
+      assert.deepEqual(classifyPulledRow(local, withdrawn()), { action: PULL_ACTION.PURGE });
+    });
+  }
+
+  test("even a version at or below what this phone already has", () => {
+    const ahead = localRow({ version: 12, syncedVersion: 12 });
+    assert.deepEqual(classifyPulledRow(ahead, withdrawn({ version: 9 })), {
+      action: PULL_ACTION.PURGE,
+    });
+  });
+
+  test("an ordinary tombstone is not a withdrawal", () => {
+    const pending = localRow({ syncState: SYNC_STATE.PENDING });
+    const result = classifyPulledRow(pending, remoteRow({ version: 5, deletedAt: TOMBSTONE_AT }));
+    assert.notEqual(result.action, PULL_ACTION.PURGE);
+  });
+
+  test("consentWithdrawnAt null or empty is not a withdrawal", () => {
+    for (const value of [null, undefined, ""]) {
+      assert.notEqual(
+        classifyPulledRow(localRow(), remoteRow({ version: 5, consentWithdrawnAt: value })).action,
+        PULL_ACTION.PURGE
+      );
+    }
+  });
+
+  test("a resolution about a withdrawn record purges the conflicted row", () => {
+    const conflicted = localRow({
+      syncState: SYNC_STATE.CONFLICT,
+      serverConflict: { version: 5, payload: { householdName: "Patil" }, deletedAt: null },
+    });
+    assert.deepEqual(
+      classifyResolution(conflicted, resolution({ record: withdrawn() }), THIS_DEVICE),
+      { action: RESOLUTION_ACTION.PURGE }
+    );
+    // Even one about another device's dispute, which would otherwise be SKIP.
+    assert.deepEqual(
+      classifyResolution(
+        conflicted,
+        resolution({ submitted: { deviceId: OTHER_DEVICE }, record: withdrawn() }),
+        THIS_DEVICE
+      ),
+      { action: RESOLUTION_ACTION.PURGE }
+    );
+  });
+
+  test("a resolution about a withdrawn record this phone does not hold changes nothing", () => {
+    assert.deepEqual(classifyResolution(null, resolution({ record: withdrawn() }), THIS_DEVICE), {
+      action: RESOLUTION_ACTION.SKIP,
+    });
+  });
+});

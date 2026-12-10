@@ -8,15 +8,34 @@ import {
 import { getDeviceId } from "../lib/device.js";
 import { samePayload } from "../lib/payload.js";
 import { SYNC_STATE } from "../records/syncState.js";
-import { belongsToPushQueue, canSeeRecord } from "../records/scope.js";
+import { belongsToPushQueue, canSeeRecord, seesWholeOrganisation } from "../records/scope.js";
 import { refreshForms } from "./formSync.js";
+import { loadCatalog } from "../forms/formStore.js";
+import { deviceSensitiveFields, maskHeldCopies } from "../masking/deviceMasking.js";
 import { ensureShortCodes, registerInstall } from "./deviceRegistration.js";
 import { renumber } from "../records/shortCodeStore.js";
+import {
+  isReadable,
+  openRecord,
+  openRecords,
+  sealRecord,
+  sealRecordChanges,
+  sealReview,
+} from "../db/sealed.js";
+import { LockedError, currentSession, isUnlocked } from "../crypto/keySession.js";
+import {
+  dexieWithdrawnStore,
+  isWithdrawnPushResult,
+  purgeWithdrawn,
+} from "../records/consentPurge.js";
 import {
   PULL_ACTION,
   RESOLUTION_ACTION,
   classifyPulledRow,
   classifyResolution,
+  heldForItsOwner,
+  keyRefetchNeeded,
+  maskRefetchNeeded,
   pulledMetadataPatch,
   readCursor,
   releaseLegacyDeletionLock,
@@ -32,6 +51,10 @@ import {
 // The only file in client/src that talks to the server about records. Capture
 // writes to IndexedDB and returns; this moves what is there to the server on its
 // own schedule, and nothing on the capture path waits for it.
+//
+// Rows are stored sealed (db/sealed.js). The push opens them just before they
+// are sent; everything the server answers or sends is sealed before it is
+// stored. A sync needs the key, so a locked app does not sync, and says so.
 //
 // A full sync is pushPending() then pullChanges(), in that order, and the reason
 // is written out at the call site in executeSync(). pullChanges() reads three
@@ -214,6 +237,9 @@ function toWire(row, deviceId) {
     // ignored on every later one. ensureShortCodes() numbered every unsent row
     // before this push began.
     shortCode: row.shortCode ?? null,
+    // The household's consent, likewise read only from the insert: sent until
+    // the server has confirmed a version (syncedVersion null), never after.
+    consent: row.syncedVersion == null ? (row.consent ?? null) : null,
   };
 }
 
@@ -237,18 +263,35 @@ function toWire(row, deviceId) {
  * purpose, and without this the loop that drains the queue would keep picking it
  * up and never terminate.
  */
-async function collectPendingBatch(user, seen) {
-  const rows = await db.records
-    .where("[lastEditedBy+syncState]")
-    .equals([user.userId, SYNC_STATE.PENDING])
-    .limit(PUSH_BATCH_SIZE + seen.size)
-    .toArray();
+async function collectPendingBatch(user, seen, summary) {
+  for (;;) {
+    const rows = await db.records
+      .where("[lastEditedBy+syncState]")
+      .equals([user.userId, SYNC_STATE.PENDING])
+      .limit(PUSH_BATCH_SIZE + seen.size)
+      .toArray();
 
-  // The index already answers the question; the predicate is the tested
-  // statement of it, applied again so the two cannot quietly disagree.
-  return rows
-    .filter((row) => !seen.has(row.id) && belongsToPushQueue(row, user))
-    .slice(0, PUSH_BATCH_SIZE);
+    // The index already answers the question; the predicate is the tested
+    // statement of it, applied again so the two cannot quietly disagree.
+    const candidates = rows
+      .filter((row) => !seen.has(row.id) && belongsToPushQueue(row, user))
+      .slice(0, PUSH_BATCH_SIZE);
+    if (candidates.length === 0) return [];
+
+    // Opened here, just before sending: the wire carries the answers in the
+    // clear (over HTTPS), and the stored row stays sealed. A row this user's
+    // key cannot open — sealed under a key this phone has since lost, see
+    // establishOnlineKey — cannot be sent; it is counted and passed over,
+    // never sent as ciphertext.
+    const opened = await openRecords(candidates);
+    const openedIds = new Set(opened.map((row) => row.id));
+    for (const row of candidates) {
+      if (openedIds.has(row.id)) continue;
+      seen.add(row.id);
+      summary.unreadable += 1;
+    }
+    if (opened.length > 0) return opened;
+  }
 }
 
 /**
@@ -283,14 +326,54 @@ async function pushBatchWithRetry(records) {
  * was sent. The request took time, and during it the worker may have edited the
  * record, signed out, or had the device wiped.
  */
+// What applyResults will store from each answer, sealed before its transaction
+// opens. Every one of these comes from the server's answer, not from the row,
+// so nothing is lost by encrypting early; one the row then has no use for (an
+// edit landed in flight) is simply not written.
+async function sealAnswers(results, sentById) {
+  const sealed = new Map();
+  await Promise.all(
+    results.map(async (result) => {
+      if (!sentById.has(result.id)) return;
+      if (result.status === PUSH_STATUS.ACCEPTED && result.payload && Array.isArray(result.maskedFields)) {
+        sealed.set(result.id, await sealRecordChanges(result.id, { payload: result.payload }));
+      } else if (result.status === PUSH_STATUS.CONFLICT) {
+        sealed.set(result.id, await sealRecordChanges(result.id, { serverConflict: result.server }));
+      } else if (result.status === PUSH_STATUS.REJECTED && result.reason !== SHORT_CODE_CONFLICT) {
+        sealed.set(
+          result.id,
+          await sealRecordChanges(result.id, {
+            syncError: {
+              reason: result.reason ?? "unknown",
+              message: result.message ?? "The server refused this record.",
+              at: Date.now(),
+            },
+          })
+        );
+      }
+    })
+  );
+  return sealed;
+}
+
 async function applyResults(user, sentById, results, summary, refusedCodes) {
-  await db.transaction("rw", db.records, async () => {
+  const sealedById = await sealAnswers(results, sentById);
+  await db.transaction("rw", db.records, db.reviews, async () => {
     for (const result of results) {
       const sent = sentById.get(result.id);
       // An answer about a record this device did not send. Nothing sensible to
       // do with it, and applying it blind would let a reply rewrite an unrelated
       // row.
       if (!sent) continue;
+
+      // The household withdrew consent and the server erased the record. This
+      // copy goes too, unsent edit and all, whoever holds the row now: see
+      // records/consentPurge.js for why this, and only this, overrides the
+      // unsent-work rule.
+      if (isWithdrawnPushResult(result)) {
+        summary.purged += await purgeWithdrawn(dexieWithdrawnStore(), [result.id]);
+        continue;
+      }
 
       const row = await db.records.get(result.id);
       // Gone, or the device changed hands mid-sync. Either way the change this
@@ -328,6 +411,13 @@ async function applyResults(user, sentById, results, summary, refusedCodes) {
           // And the code the record is known by on the server: the one sent,
           // or for a replayed insert from an older build, none.
           ...(result.shortCode !== undefined ? { shortCode: result.shortCode } : {}),
+          // A supervisor's or admin's answers as the server keeps them for
+          // their phone: masked (see server/masking/syncMasking.js), so what
+          // they captured does not stay here whole. Only when the row still
+          // holds what was sent; an edit made in flight keeps its own.
+          ...(!editedInFlight && result.payload && Array.isArray(result.maskedFields)
+            ? { ...sealedById.get(row.id), maskedFields: result.maskedFields }
+            : {}),
         });
         summary.accepted += 1;
         continue;
@@ -343,7 +433,7 @@ async function applyResults(user, sentById, results, summary, refusedCodes) {
 
         await db.records.update(row.id, {
           syncState: SYNC_STATE.CONFLICT,
-          ...(keepExisting ? {} : { serverConflict: result.server }),
+          ...(keepExisting ? {} : sealedById.get(row.id)),
           syncError: null,
         });
         summary.conflicts += 1;
@@ -371,11 +461,9 @@ async function applyResults(user, sentById, results, summary, refusedCodes) {
         // attached, because a rejected household visit is still collected data.
         await db.records.update(row.id, {
           syncState: SYNC_STATE.REJECTED,
-          syncError: {
-            reason: result.reason ?? "unknown",
-            message: result.message ?? "The server refused this record.",
-            at: Date.now(),
-          },
+          // { reason, message, at }, sealed: the server's message can quote
+          // an answer.
+          ...sealedById.get(row.id),
         });
         summary.rejected += 1;
         continue;
@@ -396,7 +484,7 @@ async function pushPending(user, summary) {
   let renumberRounds = 0;
 
   for (;;) {
-    const batch = await collectPendingBatch(user, seen);
+    const batch = await collectPendingBatch(user, seen, summary);
     if (batch.length === 0) return;
 
     const sentById = new Map(batch.map((row) => [row.id, row]));
@@ -536,6 +624,14 @@ function toLocalRow(remote, organizationId, previous) {
     formType: remote.formType,
     formVersion: remote.formVersion,
     payload: remote.payload,
+    // Which answers this copy holds only as masks: every sensitive answer
+    // when a supervisor or admin pulled it, none when a field worker did.
+    // Those fields are read-only on screen, and the push sends the masks
+    // back for the server to read as "unchanged".
+    maskedFields: Array.isArray(remote.maskedFields) ? remote.maskedFields : [],
+    // How the household's consent was recorded, as the server keeps it. A
+    // server from before consent sends none, and the phone keeps its own.
+    consent: remote.consent !== undefined ? remote.consent : (previous?.consent ?? null),
     version: remote.version,
     createdAt: previous?.createdAt ?? Date.now(),
     localUpdatedAt: Date.now(),
@@ -571,21 +667,85 @@ function toLocalRow(remote, organizationId, previous) {
  * cursor unmoved is harmless — it gets re-fetched — but half a page applied
  * with a partially-updated row is not.
  */
+// The answers and names a pulled row brings, sealed for this user before the
+// page's transaction opens, in parallel. Used when the row is inserted or
+// overwritten; a row that turns out to be a SKIP simply does not use them.
+async function sealPulledFields(remote) {
+  const fields = {
+    payload: remote.payload,
+    createdByName: remote.createdByName ?? null,
+    updatedByName: remote.updatedByName ?? null,
+    ...(remote.consent !== undefined ? { consent: remote.consent } : {}),
+  };
+  return sealRecordChanges(remote.id, fields);
+}
+
+/**
+ * The local row a pulled record is judged against.
+ *
+ * A row sealed for ANOTHER user on this phone is not this user's to read. If
+ * it holds that user's unsent work or an unread notice (heldForItsOwner) it is
+ * left exactly as it is — only a consent purge may touch it. Otherwise it is
+ * just an earlier copy of the server's record, and the pulled one replaces it
+ * as if the phone held nothing, sealed for the user syncing now.
+ */
+function judgedLocal(stored) {
+  if (!stored || isReadable(stored)) return { local: stored ?? null, foreignHeld: false };
+  if (heldForItsOwner(stored)) return { local: stored, foreignHeld: true };
+  return { local: null, foreignHeld: false };
+}
+
 async function applyPulledPage(user, records, summary) {
   if (records.length === 0) return;
 
-  await db.transaction("rw", db.records, async () => {
+  // Sealed up front only for the rows that will likely be written, judged
+  // from a read before the transaction; the transaction judges again and
+  // seals anything it then needs on the spot.
+  const before = await db.records.bulkGet(records.map((remote) => remote.id));
+  const presealed = new Map();
+  await Promise.all(
+    records.map(async (remote, i) => {
+      const { local, foreignHeld } = judgedLocal(before[i]);
+      if (foreignHeld) return;
+      const { action } = classifyPulledRow(local, remote);
+      if (action === PULL_ACTION.INSERT || action === PULL_ACTION.OVERWRITE) {
+        presealed.set(remote.id, await sealPulledFields(remote));
+      }
+    })
+  );
+
+  await db.transaction("rw", db.records, db.reviews, async () => {
     for (const remote of records) {
-      const local = await db.records.get(remote.id);
-      const { action } = classifyPulledRow(local ?? null, remote);
+      const stored = await db.records.get(remote.id);
+      const { local, foreignHeld } = judgedLocal(stored);
+      const { action } = classifyPulledRow(local, remote);
       summary.pulled += 1;
+
+      // Another user's unsent work or unread notice. Not this sync's to
+      // change — unless the household withdrew consent, which deletes it
+      // whoever it belongs to (records/consentPurge.js).
+      if (foreignHeld && action !== PULL_ACTION.PURGE) {
+        summary.heldBack += 1;
+        continue;
+      }
+
+      if (action === PULL_ACTION.PURGE) {
+        // Consent withdrawn. Counted only when there was a copy to delete; a
+        // review may be held for a record this phone never stored.
+        const purged = await purgeWithdrawn(dexieWithdrawnStore(), [remote.id]);
+        if (stored) summary.purged += purged;
+        continue;
+      }
 
       if (action === PULL_ACTION.SKIP) {
         // Already at this version — but perhaps without its area or names,
         // which decide who on this phone the row is shown to. See
         // pulledMetadataPatch; nothing the record says is touched.
-        const patch = pulledMetadataPatch(local, remote);
-        if (patch) await db.records.update(remote.id, patch);
+        // Compared with the opened row: the names are sealed, and a stored
+        // envelope never equals the server's string.
+        const opened = await openRecord(local);
+        const patch = opened ? pulledMetadataPatch(opened, remote) : null;
+        if (patch) await db.records.update(remote.id, await sealRecordChanges(remote.id, patch));
         continue;
       }
 
@@ -597,7 +757,7 @@ async function applyPulledPage(user, records, summary) {
       }
 
       if (action === PULL_ACTION.REFRESH_CONFLICT) {
-        await db.records.update(remote.id, { serverConflict: remote });
+        await db.records.update(remote.id, await sealRecordChanges(remote.id, { serverConflict: remote }));
         summary.pullConflicts += 1;
         continue;
       }
@@ -609,7 +769,7 @@ async function applyPulledPage(user, records, summary) {
         // deleted and that their copy is going to a supervisor. The next push
         // files the conflict on the server; see the tombstone case in
         // pullRules.js for why that push cannot undo the deletion.
-        await db.records.update(remote.id, { serverConflict: remote });
+        await db.records.update(remote.id, await sealRecordChanges(remote.id, { serverConflict: remote }));
         summary.deletedOnServer += 1;
         continue;
       }
@@ -617,9 +777,15 @@ async function applyPulledPage(user, records, summary) {
       // INSERT and OVERWRITE. organizationId comes from the signed-in user
       // rather than the wire: the server scopes the query to that organisation
       // already, and the row has no business carrying a second opinion.
-      await db.records.put(toLocalRow(remote, user.organizationId, local));
+      //
+      // Sealed: the fields presealed above, and anything carried across from
+      // the earlier copy that is still plaintext (a row from before
+      // encryption) sealed here.
+      const sealedFields = presealed.get(remote.id) ?? (await sealPulledFields(remote));
+      await db.records.put(await sealRecord({ ...toLocalRow(remote, user.organizationId, local), ...sealedFields }));
       summary.applied += 1;
-      if (!local) summary.received += 1;
+      // A copy sealed for another user, replaced, is not news to anyone.
+      if (!stored) summary.received += 1;
     }
   });
 }
@@ -739,9 +905,25 @@ function heldAsDeleted(local) {
 async function applyResolutions(user, resolutions, summary, deviceId) {
   if (resolutions.length === 0) return;
 
-  await db.transaction("rw", db.records, async () => {
+  await db.transaction("rw", db.records, db.reviews, async () => {
     for (const resolution of resolutions) {
-      const local = await db.records.get(resolution.recordId);
+      const stored = await db.records.get(resolution.recordId);
+
+      // Consent withdrawn: delete the copy before anything else is asked,
+      // including whether the signed-in user may see the row — or open it.
+      // Deleting what the household asked to have deleted is right for every
+      // user, and needs no key.
+      if (stored && classifyResolution(stored, resolution, deviceId).action === RESOLUTION_ACTION.PURGE) {
+        summary.purged += await purgeWithdrawn(dexieWithdrawnStore(), [stored.id]);
+        continue;
+      }
+
+      // Sealed for another user on this phone: their resolution comes in their
+      // own feed, which their cursor has not passed. And a copy this user
+      // cannot open is not one to compare or replace.
+      if (stored && !isReadable(stored)) continue;
+      const local = stored ? await openRecord(stored) : null;
+      if (stored && !local) continue;
 
       // Re-read inside the transaction and re-checked, exactly as the push
       // results are: the request took time, and the device may have changed
@@ -757,9 +939,12 @@ async function applyResolutions(user, resolutions, summary, deviceId) {
       if (action === RESOLUTION_ACTION.NOTIFY) {
         // The record is NOT touched. Only the notice is written, so a row
         // holding unsent work keeps it and a synced row is not churned.
-        await db.records.update(local.id, {
-          resolvedNotice: toResolutionNotice(user, resolution, null, local),
-        });
+        await db.records.update(
+          local.id,
+          await sealRecordChanges(local.id, {
+            resolvedNotice: toResolutionNotice(user, resolution, null, local),
+          })
+        );
         summary.resolutionsNoticed += 1;
         continue;
       }
@@ -771,10 +956,12 @@ async function applyResolutions(user, resolutions, summary, deviceId) {
       // every push from this row arrives stale and conflicts again.
       const replaced = !samePayload(local.payload, resolution.record.payload);
 
-      await db.records.put({
-        ...toLocalRow(resolution.record, user.organizationId, local),
-        resolvedNotice: toResolutionNotice(user, resolution, replaced ? local : null, local),
-      });
+      await db.records.put(
+        await sealRecord({
+          ...toLocalRow(resolution.record, user.organizationId, local),
+          resolvedNotice: toResolutionNotice(user, resolution, replaced ? local : null, local),
+        })
+      );
       summary.resolutionsApplied += 1;
     }
   });
@@ -869,24 +1056,30 @@ async function pullResolutions(user, summary, { since, scope, deviceId }) {
  * it can tell which of them the worker has not already fixed.
  */
 async function applyReviews(reviews, summary, rejected) {
-  if (reviews.length === 0) return;
+  // Without these the review cannot be ordered or keyed, and storing it would
+  // only give a later, well-formed one something odd to beat.
+  const wellFormed = reviews.filter(
+    (wire) =>
+      typeof wire?.recordId === "string" &&
+      typeof wire.reviewId === "string" &&
+      typeof wire.reviewedAt === "string"
+  );
+  if (wellFormed.length === 0) return;
+
+  // Remarks and the reviewer's name, sealed before the transaction opens.
+  const sealed = await Promise.all(wellFormed.map((wire) => sealReview(toStoredReview(wire))));
 
   await db.transaction("rw", db.reviews, async () => {
-    for (const wire of reviews) {
-      // Without these the review cannot be ordered or keyed, and storing it
-      // would only give a later, well-formed one something odd to beat.
-      if (
-        typeof wire?.recordId !== "string" ||
-        typeof wire.reviewId !== "string" ||
-        typeof wire.reviewedAt !== "string"
-      ) {
-        continue;
-      }
-
+    for (let i = 0; i < wellFormed.length; i += 1) {
+      const wire = wellFormed[i];
       const stored = await db.reviews.get(wire.recordId);
-      if (!isNewerReview(wire, stored ?? null)) continue;
+      // The same review sealed for another user on this phone is replaced by
+      // this user's copy, so they can read it; anything older is ignored as
+      // always.
+      const sameButForeign = stored && !isReadable(stored) && stored.reviewId === wire.reviewId;
+      if (!sameButForeign && !isNewerReview(wire, stored ?? null)) continue;
 
-      await db.reviews.put(toStoredReview(wire));
+      await db.reviews.put(sealed[i]);
       summary.reviewsReceived += 1;
       if (wire.decision === REVIEW_DECISION.REJECTED) rejected.add(wire.recordId);
     }
@@ -946,7 +1139,7 @@ async function countRejectionsToFix(user, recordIds) {
 
   return rejectionsToAnnounce(
     recordIds.map((_, i) => ({
-      record: canSeeRecord(records[i], user) ? records[i] : null,
+      record: canSeeRecord(records[i], user) && isReadable(records[i]) ? records[i] : null,
       review: reviews[i] ?? null,
     })),
     user
@@ -1043,7 +1236,33 @@ async function pullChanges(user, summary) {
   // wider window than the other feeds is safe — records are applied by
   // version, and a re-read is a SKIP — and the cursor still moves only after
   // all three.
-  const refetchAll = Boolean((await db.meta.get(refetchKey(user.userId)))?.value);
+  //
+  // And whenever a row this user may see holds its sensitive answers in the
+  // wrong shape for their role (maskRefetchNeeded in pullRules.js): whole on a
+  // supervisor's phone, masked on a worker's. Re-reading the scope is the only
+  // way to get the same version again in the other shape.
+  //
+  // And whenever rows this user may see are sealed with another user's key
+  // (keyRefetchNeeded): a shared phone changing hands. The same full read
+  // brings them back sealed for this user.
+  const sensitive = deviceSensitiveFields(await loadCatalog(user.organizationId));
+  const keyId = currentSession()?.keyId ?? null;
+  const stored = await db.records.toArray();
+  // The shape check reads answers, so it runs on opened rows: synced ones this
+  // user can see and open (the cache makes this a memory read after unlock).
+  const shapeCandidates = await openRecords(
+    stored.filter((row) => row.syncState === SYNC_STATE.SYNCED && canSeeRecord(row, user) && isReadable(row))
+  );
+  const wrongShape = maskRefetchNeeded(shapeCandidates, user, sensitive);
+  const foreignKeyed = keyRefetchNeeded(stored, user, keyId);
+  const refetchAll =
+    Boolean((await db.meta.get(refetchKey(user.userId)))?.value) || wrongShape || foreignKeyed;
+  // Reviews sealed for another user are read again from the start too, so the
+  // same review arrives for this user to hold (see applyReviews). Replaying the
+  // reviews feed is harmless: older reviews are ignored.
+  const foreignReviews = Boolean(
+    await db.reviews.filter((row) => Boolean(row.sealedWith) && row.sealedWith !== keyId).first()
+  );
 
   // The same request on every page of both halves: the cursor and the scope it
   // was advanced in. The server honours the one only alongside the other.
@@ -1064,6 +1283,7 @@ async function pullChanges(user, summary) {
   // pullReviews for why here.
   const rejected = await pullReviews(summary, {
     ...request,
+    ...(foreignReviews ? { since: null } : {}),
     until,
     servedScope: served.key,
   });
@@ -1102,6 +1322,28 @@ async function pullChanges(user, summary) {
   }
   await db.meta.put({ key: lastSyncKey(user.userId), value: until });
   if (refetchAll) await db.meta.delete(refetchKey(user.userId));
+
+  // The copies a supervisor's phone keeps beside its rows — the server's copy
+  // beside a conflict, the answers a resolution notice kept — masked too. The
+  // server sends them masked from now on; this covers the ones it sent whole
+  // before. Unsent rows' own answers are left alone: they are work this phone
+  // has not delivered.
+  if (seesWholeOrganisation(current)) await maskHeldCopiesOnDevice(sensitive);
+}
+
+async function maskHeldCopiesOnDevice(sensitive) {
+  await db.transaction("rw", db.records, async () => {
+    // Only rows this user can open: a copy sealed for another user is theirs,
+    // and is masked by their own sync if they are a supervisor too.
+    const rows = await db.records
+      .filter((row) => (row.serverConflict != null || row.resolvedNotice != null) && isReadable(row))
+      .toArray();
+    for (const row of rows) {
+      const opened = await openRecord(row);
+      const patch = opened ? maskHeldCopies(opened, sensitive) : null;
+      if (patch) await db.records.update(row.id, await sealRecordChanges(row.id, patch));
+    }
+  });
 }
 
 function emptySummary() {
@@ -1113,6 +1355,9 @@ function emptySummary() {
     failed: 0,
     // Records whose short code the server refused, renumbered and sent again.
     renumbered: 0,
+    // Records deleted from this device because the household withdrew consent:
+    // by a push answer, a pulled tombstone or a resolution.
+    purged: 0,
     // Pull side. `pulled` is everything the window returned; `received` counts
     // only rows this device had never seen, which is the number a worker cares
     // about. `heldBack` is rows the server sent that were deliberately NOT
@@ -1141,9 +1386,15 @@ function emptySummary() {
     reviewsReceived: 0,
     rejectionsToFix: 0,
     reviewPages: 0,
+    // Unsent rows this user's key could not open (sealed under a key this
+    // phone has lost), and so could not send.
+    unreadable: 0,
     // The offline-login gap: tokens are null, so the server cannot be reached as
     // anybody. Not an error to show in red — an instruction.
     needsOnlineSignIn: false,
+    // The app is locked: no key, so nothing can be read, sealed or sent, and
+    // the tokens that reach the server are sealed too. Nothing was attempted.
+    locked: false,
     transportError: null,
     signedOut: false,
     // This user's area or role changed on the server during the sync. The
@@ -1158,6 +1409,13 @@ async function executeSync() {
 
   if (!user) {
     summary.signedOut = true;
+    return summary;
+  }
+
+  // Locked (a reload, or idle): no key to open the push queue or seal what is
+  // pulled, and no token either. Not an error — the screen says to unlock.
+  if (!isUnlocked() || currentSession().userId !== user.userId) {
+    summary.locked = true;
     return summary;
   }
 
@@ -1212,7 +1470,11 @@ async function executeSync() {
     // household visits and the server is a password the worker knows. The
     // records are untouched — not failed, not rejected, still PENDING — and the
     // caller is told to ask for a sign-in.
-    if (error instanceof NotAuthenticatedError) {
+    if (error instanceof LockedError) {
+      // Locked part-way through (idle, or signed out in another tab). Every
+      // transaction that was running rolled back; the cursor did not move.
+      summary.locked = true;
+    } else if (error instanceof NotAuthenticatedError) {
       summary.needsOnlineSignIn = true;
     } else if (error instanceof ScopeChangedError) {
       // Not a failure of anything on this device, and nothing is lost: what was

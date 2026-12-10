@@ -33,6 +33,7 @@ const SUPERVISOR_SCREENS = [
   "DuplicateQueueScreen",
   "ConflictReviewScreen",
   "AdminScreen",
+  "AccessLogScreen",
 ];
 const SCREEN_CHUNKS_GLOB = `**/{${SUPERVISOR_SCREENS.join(",")}}-*.{js,css}`;
 
@@ -44,7 +45,7 @@ const REPORTING_CHUNK_URL = ({ url, sameOrigin }) =>
   sameOrigin && /^\/assets\/reporting-[^/]+\.(?:js|css)$/.test(url.pathname);
 const SCREEN_CHUNK_URL = ({ url, sameOrigin }) =>
   sameOrigin &&
-  /^\/assets\/(?:DashboardScreen|ReviewQueueScreen|DuplicateQueueScreen|ConflictReviewScreen|AdminScreen)-[^/]+\.(?:js|css)$/.test(
+  /^\/assets\/(?:DashboardScreen|ReviewQueueScreen|DuplicateQueueScreen|ConflictReviewScreen|AdminScreen|AccessLogScreen)-[^/]+\.(?:js|css)$/.test(
     url.pathname
   );
 

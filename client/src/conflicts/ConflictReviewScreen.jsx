@@ -7,6 +7,7 @@ import { useFormCatalog } from "../forms/useFormCatalog.js";
 import { refreshForms } from "../sync/formSync.js";
 import CompareGrid from "../components/CompareGrid.jsx";
 import AnswerValue from "../forms/AnswerValue.jsx";
+import RevealField from "../masking/RevealField.jsx";
 import { listConflicts, resolveConflict } from "./conflictService.js";
 
 // Temporary review screen, matching the rest of the app: minimal inline
@@ -103,6 +104,48 @@ function deviceLabel(side) {
  * marking a supervisor is diffing twenty identical rows by eye, which is how a
  * wrong version gets kept.
  */
+/**
+ * Sensitive answers arrive masked on every copy (server/sync/conflictView.js).
+ * Two masks can look alike while the answers differ, so for those keys the
+ * server says which really differ (sensitiveDiffers), and this screen tints by
+ * that instead of comparing the masks.
+ */
+function maskedKeysOf(conflict) {
+  return new Set([
+    ...(conflict.current.maskedFields ?? []),
+    ...(conflict.submitted.maskedFields ?? []),
+    ...(conflict.superseded?.maskedFields ?? []),
+  ]);
+}
+
+/** Keys whose answers differ between the record and the worker's copy. */
+function conflictDiffers(conflict) {
+  const masked = maskedKeysOf(conflict);
+  const differs = new Set(differingFields(conflict.current.payload, conflict.submitted.payload));
+  for (const key of masked) {
+    if ((conflict.sensitiveDiffers ?? []).includes(key)) differs.add(key);
+    else differs.delete(key);
+  }
+  return differs;
+}
+
+/**
+ * The record's current answer for a masked key, with a logged Reveal. The
+ * server reveals only the record as it stands, so a mask on any other copy
+ * (the worker's, a replaced version) is shown without one.
+ */
+function maskedCell(conflict, key, field, value, isCurrent) {
+  return (
+    <RevealField
+      recordId={conflict.recordId}
+      fieldKey={key}
+      field={field}
+      value={value}
+      canReveal={isCurrent}
+    />
+  );
+}
+
 /** The definitions of a conflict's three copies, null where not on this device. */
 function definitionsOf(conflict, catalog) {
   const of = (side) => (side ? findDefinition(catalog, side.formType, side.formVersion) : null);
@@ -119,7 +162,8 @@ function VersionCompare({ conflict, definitions }) {
     [current.payload, submitted.payload],
     [definitions.current, definitions.submitted]
   );
-  const differs = differingFields(current.payload, submitted.payload);
+  const differs = conflictDiffers(conflict);
+  const masked = maskedKeysOf(conflict);
 
   return (
     <div style={styles.compare}>
@@ -168,10 +212,18 @@ function VersionCompare({ conflict, definitions }) {
           <Fragment key={key}>
             <span style={styles.muted}>{label}</span>
             <span style={tint}>
-              <AnswerValue field={field} value={current.payload?.[key] ?? null} />
+              {masked.has(key) ? (
+                maskedCell(conflict, key, field, current.payload?.[key] ?? null, true)
+              ) : (
+                <AnswerValue field={field} value={current.payload?.[key] ?? null} />
+              )}
             </span>
             <span style={tint}>
-              <AnswerValue field={field} value={submitted.payload?.[key] ?? null} />
+              {masked.has(key) ? (
+                maskedCell(conflict, key, field, submitted.payload?.[key] ?? null, false)
+              ) : (
+                <AnswerValue field={field} value={submitted.payload?.[key] ?? null} />
+              )}
             </span>
           </Fragment>
         );
@@ -221,12 +273,22 @@ function ReplacementPreview({
   definitions,
   resolution,
   result,
+  picks,
   busy,
   onConfirm,
   onBack,
 }) {
   const { current, submitted } = conflict;
-  const replaced = [...differingFields(current.payload, result)];
+  // A masked answer is replaced when the worker's side is taken and the
+  // server says the two answers differ; the masks alone cannot tell.
+  const masked = maskedKeysOf(conflict);
+  const takesWorker = (key) => resolution === "kept_client" || picks?.[key] === "worker";
+  const replaced = [
+    ...[...differingFields(current.payload, result)].filter((key) => !masked.has(key)),
+    ...[...masked].filter(
+      (key) => takesWorker(key) && (conflict.sensitiveDiffers ?? []).includes(key)
+    ),
+  ];
   const only = (payload) =>
     Object.fromEntries(replaced.map((field) => [field, payload?.[field] ?? null]));
 
@@ -265,6 +327,8 @@ function ReplacementPreview({
             left={only(current.payload)}
             right={only(result)}
             definitions={[definitions.current, definitions.submitted]}
+            maskedKeys={[...masked]}
+            maskedDiffers={conflict.sensitiveDiffers ?? []}
           />
         </>
       )}
@@ -356,6 +420,11 @@ function ReplacedByDecision({ conflict, definitions }) {
         left={conflict.superseded.payload}
         right={conflict.current.payload}
         definitions={[definitions.superseded, definitions.current]}
+        renderCell={(side, key, field, value) =>
+          maskedKeysOf(conflict).has(key)
+            ? maskedCell(conflict, key, field, value, side === "right")
+            : undefined
+        }
       />
     </>
   );
@@ -386,7 +455,7 @@ function MergeEditor({ conflict, definitions, onCancel, onSubmit, busy, locked }
     ? target.fields.map((field) => ({ key: field.key, label: field.label, field }))
     : describeFields([current.payload, submitted.payload], [definitions.submitted]);
   const keys = rows.map((row) => row.key);
-  const differs = differingFields(current.payload, submitted.payload);
+  const differs = conflictDiffers(conflict);
   const dropped = describeFields([submitted.payload], [definitions.submitted]).filter(
     ({ key }) => !keys.includes(key) && (submitted.payload?.[key] ?? null) !== null
   );
@@ -408,7 +477,8 @@ function MergeEditor({ conflict, definitions, onCancel, onSubmit, busy, locked }
       <p style={styles.muted}>
         Choose a side for each field. Fields the two versions disagree about are
         tinted; the rest are identical either way. The merged record stays on form
-        version {current.formVersion}.
+        version {current.formVersion}. A sensitive answer shows masked here; the
+        server keeps the real answer from the side you pick.
       </p>
 
       <div style={styles.mergeGrid}>
@@ -455,7 +525,7 @@ function MergeEditor({ conflict, definitions, onCancel, onSubmit, busy, locked }
 
       {!locked && (
         <p>
-          <button onClick={() => onSubmit(build())} disabled={busy}>
+          <button onClick={() => onSubmit(build(), picks)} disabled={busy}>
             Save merged version
           </button>{" "}
           <button onClick={onCancel} disabled={busy}>
@@ -475,7 +545,7 @@ function ConflictCard({ conflict, catalog, onResolve, busy, merging, onMerge, on
   const [pending, setPending] = useState(null);
 
   const confirmPending = () =>
-    onResolve(conflict, pending.resolution, pending.payload);
+    onResolve(conflict, pending.resolution, pending.payload, pending.picks);
 
   return (
     <li style={styles.card}>
@@ -529,7 +599,7 @@ function ConflictCard({ conflict, catalog, onResolve, busy, merging, onMerge, on
           busy={busy}
           locked={pending !== null}
           onCancel={onCancelMerge}
-          onSubmit={(payload) => setPending({ resolution: "merged", payload })}
+          onSubmit={(payload, picks) => setPending({ resolution: "merged", payload, picks })}
         />
       )}
 
@@ -541,6 +611,7 @@ function ConflictCard({ conflict, catalog, onResolve, busy, merging, onMerge, on
           // What the record's answers will be afterwards: the worker's copy
           // whole, or the supervisor's assembled merge.
           result={pending.payload ?? conflict.submitted.payload}
+          picks={pending.picks}
           busy={busy}
           onConfirm={confirmPending}
           onBack={() => setPending(null)}
@@ -620,12 +691,12 @@ export default function ConflictReviewScreen() {
     }
   }
 
-  async function handleResolve(conflict, resolution, payload) {
+  async function handleResolve(conflict, resolution, payload, picks) {
     setBusyId(conflict.id);
     setError(null);
     setResult(null);
     try {
-      const answer = await resolveConflict(conflict.id, resolution, payload);
+      const answer = await resolveConflict(conflict.id, resolution, payload, picks);
       setMergingId(null);
       setResult(
         answer.recordDeleted

@@ -49,6 +49,15 @@ const styles = {
  *                                       preference (left's, then right's); nulls
  *                                       are allowed for a version not on this device
  * @param {Array}    [props.extraRows]   [label, leftCell, rightCell] rows, untinted
+ * @param {Function} [props.renderCell]  (side, key, field, value) => a cell, or
+ *                                       undefined for the plain answer; used to
+ *                                       put a Reveal beside a masked answer
+ * @param {Array}    [props.maskedKeys]  keys whose values are masks, not answers
+ * @param {Array}    [props.maskedDiffers] which of those really differ, when the
+ *                                       server said; two masks can look alike
+ *                                       while the answers do not, so without
+ *                                       this a masked row is tinted only when
+ *                                       the masks themselves differ
  */
 export default function CompareGrid({
   leftLabel,
@@ -57,9 +66,20 @@ export default function CompareGrid({
   right,
   definitions = [],
   extraRows = [],
+  renderCell = null,
+  maskedKeys = [],
+  maskedDiffers = null,
 }) {
   const rows = describeFields([left, right], definitions);
-  const differs = differingFields(left, right);
+  const differs = new Set(differingFields(left, right));
+  if (maskedDiffers) {
+    for (const key of maskedKeys) {
+      if (maskedDiffers.includes(key)) differs.add(key);
+      else differs.delete(key);
+    }
+  }
+  const cell = (side, key, field, value) =>
+    renderCell?.(side, key, field, value) ?? <AnswerValue field={field} value={value} />;
 
   return (
     <div style={styles.grid}>
@@ -72,12 +92,8 @@ export default function CompareGrid({
         return (
           <Fragment key={key}>
             <span style={styles.label}>{label}</span>
-            <span style={tint}>
-              <AnswerValue field={field} value={left?.[key] ?? null} />
-            </span>
-            <span style={tint}>
-              <AnswerValue field={field} value={right?.[key] ?? null} />
-            </span>
+            <span style={tint}>{cell("left", key, field, left?.[key] ?? null)}</span>
+            <span style={tint}>{cell("right", key, field, right?.[key] ?? null)}</span>
           </Fragment>
         );
       })}

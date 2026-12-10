@@ -5,6 +5,15 @@ import { getDeviceId, newUuid } from "../lib/device.js";
 import { toServerTimeString } from "../lib/time.js";
 import { SYNC_STATE } from "./syncState.js";
 import { dexieRecordStore, insertWithShortCode } from "./shortCodeStore.js";
+import { buildConsentBlock, consentRequired } from "../consent/consentRules.js";
+import {
+  isReadable,
+  openRecord,
+  openRecords,
+  openReview,
+  sealRecord,
+  sealRecordChanges,
+} from "../db/sealed.js";
 import {
   EDIT_BLOCK,
   canSeeRecord,
@@ -14,6 +23,12 @@ import {
 
 // No network code lives in this file, by design. Capture writes to IndexedDB and
 // returns; the sync layer moves rows to the server on its own schedule.
+//
+// What is stored is sealed (db/sealed.js): every write here encrypts the
+// household's fields before they reach IndexedDB, and every read hands back
+// rows already opened. Nothing in this file, or anything that calls it, ever
+// sees an envelope. Rows sealed for another user on a shared phone are not
+// this user's to read, and every read leaves them out.
 
 // Defined in its own module so the pull decision table can use it without
 // dragging Dexie in, and re-exported here because this is where every caller
@@ -150,21 +165,30 @@ async function updateVisibleRecord(id, changes) {
   assertWritable();
   const user = await requireUser();
 
-  return db.transaction("rw", db.records, async () => {
+  // Encrypted before the transaction opens: the new answers and the editor's
+  // name do not depend on what the row holds, so the transaction itself never
+  // waits on WebCrypto in the ordinary case.
+  const sealed = await sealRecordChanges(id, { ...changes, updatedByName: user.fullName });
+
+  const updated = await db.transaction("rw", db.records, async () => {
     const row = await db.records.get(id);
     // Phones are shared, so a row being on the device says nothing about
     // whether this user may touch it. Reported as missing, not refused: whether
-    // it exists is itself none of this user's business.
-    if (!canSeeRecord(row, user)) throw new RecordError("Record not found.");
+    // it exists is itself none of this user's business. A row sealed for
+    // someone else is the same: this user cannot even read it.
+    if (!canSeeRecord(row, user) || !isReadable(row)) throw new RecordError("Record not found.");
     // Checked inside the transaction, on the row as stored. A sync running in
     // another tab may have moved this row into conflict since the screen drew
     // the Edit button.
     assertEditable(row, user);
 
-    const updated = stampLocalWrite(row, changes, user);
-    await db.records.put(updated);
-    return updated;
+    // sealRecord seals whatever is still plaintext on a row from before
+    // encryption; the fields sealed above pass through untouched.
+    const next = await sealRecord({ ...stampLocalWrite(row, changes, user), ...sealed });
+    await db.records.put(next);
+    return next;
   });
+  return openRecord(updated);
 }
 
 /**
@@ -173,9 +197,29 @@ async function updateVisibleRecord(id, changes) {
  * different households the same one, and sync would silently merge two families
  * into one row.
  */
-export async function createRecord({ formType, formVersion = 1, payload }) {
+/**
+ * Saves a new record.
+ *
+ * `definition` is the form version captured on. When it requires consent
+ * (consent/consentRules.js), `consentGiven` must be true: the worker read the
+ * statement and the household agreed. A refusal never reaches here — the
+ * screen saves nothing — and this refuses a call that skipped the question,
+ * because the server would refuse the record anyway (consent_missing), after
+ * the worker has left the household.
+ */
+export async function createRecord({ formType, formVersion = 1, payload, definition = null, consentGiven = false }) {
   assertWritable();
   const user = await requireUser();
+
+  let consent = null;
+  if (consentRequired(definition)) {
+    if (consentGiven !== true) {
+      throw new Error("This form asks for the household's consent before anything is saved.");
+    }
+    // Built here, from the signed-in user and the version captured on, so the
+    // block always names the record's own version and the statement it shows.
+    consent = buildConsentBlock({ definition, userId: user.userId });
+  }
   const deviceId = await getDeviceId();
   const now = Date.now();
 
@@ -199,6 +243,10 @@ export async function createRecord({ formType, formVersion = 1, payload }) {
     // interpretable next to the form that collected it, and forms change.
     formVersion,
     payload,
+    // The household's consent, when the version asks: sent with the first push
+    // only, and never changed after, like the short code. Not part of the
+    // answers, so no edit can touch it.
+    consent,
     version: 1,
     createdAt: now,
     localUpdatedAt: now,
@@ -226,7 +274,8 @@ export async function createRecord({ formType, formVersion = 1, payload }) {
   // and needs nothing: the prefix was fetched once, the counter is local. An
   // install with no prefix yet saves the record with shortCode null; it is
   // numbered, in capture order, before it is first pushed.
-  return insertWithShortCode(dexieRecordStore(), row);
+  const stored = await insertWithShortCode(dexieRecordStore(), await sealRecord(row));
+  return openRecord(stored);
 }
 
 export function updateRecord(id, payload) {
@@ -269,7 +318,7 @@ export async function dismissResolutionNotice(id) {
 
   return db.transaction("rw", db.records, async () => {
     const row = await db.records.get(id);
-    if (!canSeeRecord(row, user)) throw new RecordError("Record not found.");
+    if (!canSeeRecord(row, user) || !isReadable(row)) throw new RecordError("Record not found.");
     await db.records.update(id, { resolvedNotice: null });
   });
 }
@@ -297,7 +346,10 @@ export async function dismissResolutionNotice(id) {
 export async function listRecords() {
   const user = await requireUser();
 
-  return db.records
+  // The filter reads only plaintext metadata (scope, deletion, sync state, and
+  // whether a notice is present), so it runs on the stored rows; only the rows
+  // it keeps are opened, from the cache warmed at unlock.
+  const rows = await db.records
     .where("[organizationId+localUpdatedAt]")
     .between([user.organizationId, Dexie.minKey], [user.organizationId, Dexie.maxKey])
     .reverse()
@@ -310,6 +362,7 @@ export async function listRecords() {
           row.resolvedNotice != null)
     )
     .toArray();
+  return openRecords(rows);
 }
 
 /**
@@ -323,7 +376,7 @@ export async function listRecords() {
  */
 export async function reviewsFor(records) {
   const ids = records.map((row) => row.id);
-  const reviews = await db.reviews.bulkGet(ids);
+  const reviews = await Promise.all((await db.reviews.bulkGet(ids)).map(openReview));
   const byRecord = new Map();
   reviews.forEach((review, i) => {
     if (review) byRecord.set(ids[i], review);
@@ -336,7 +389,7 @@ export async function getRecord(id) {
   const row = await db.records.get(id);
   // A row outside this user's scope is reported as missing rather than
   // refused: whether it exists is itself none of this user's business.
-  return canSeeRecord(row, user) ? row : null;
+  return canSeeRecord(row, user) ? openRecord(row) : null;
 }
 
 /**

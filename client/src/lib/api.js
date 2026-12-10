@@ -1,4 +1,7 @@
 import { db, getAuthRow } from "../db/index.js";
+import { openTokens, sealTokens } from "../db/sealed.js";
+import { isEnvelope } from "../crypto/cipher.js";
+import { LockedError, isUnlocked } from "../crypto/keySession.js";
 import {
   REFRESH_DECISION,
   REFRESH_LOCK_NAME,
@@ -128,10 +131,27 @@ async function send(
 
 // Runs with the refresh lock held, where there is one (see withRefreshLock).
 // `startedWith` is the auth row the rejected request was sent with.
+// Whether two stored token values are the same write. Sealed tokens are
+// envelopes with a fresh IV per write, so "the same" is the same IV; a token
+// from before encryption is still a plain string.
+function sameStoredToken(a, b) {
+  if (isEnvelope(a) && isEnvelope(b)) return a.iv === b.iv;
+  return a === b;
+}
+
+// The authCache row with its tokens opened — this user's own row only. Any
+// other row is returned as stored: decideTokenRefresh refuses it on the user
+// id before it looks at a token, and this user's key could not open it.
+async function withOpenTokens(row, userId) {
+  if (!row || row.userId !== userId) return row;
+  return { ...row, ...(await openTokens(row)) };
+}
+
 async function requestNewTokens(startedWith) {
   // Re-read now, not before the lock. The tab ahead of this one in the queue
   // may have rotated the token this tab is holding.
-  const row = await db.authCache.get(startedWith.userId);
+  const stored = await db.authCache.get(startedWith.userId);
+  const row = await withOpenTokens(stored, startedWith.userId);
 
   const decision = decideTokenRefresh(startedWith, row);
   if (decision === REFRESH_DECISION.SIGNED_OUT) throw new NotAuthenticatedError();
@@ -151,18 +171,17 @@ async function requestNewTokens(startedWith) {
   }
 
   // The server has already revoked the refresh token we just sent, so the new
-  // pair has to be saved or this device loses its server session.
+  // pair has to be saved or this device loses its server session. Sealed
+  // first, outside the transaction, which then waits on IndexedDB alone.
+  const sealed = await sealTokens(row.userId, tokens);
   await db.transaction("rw", db.authCache, async () => {
     const current = await db.authCache.get(row.userId);
     // The user may have signed out while the request was in flight. Writing the
     // new tokens now would bring back credentials that sign-out deleted.
-    if (!current?.sessionActive || current.refreshToken !== row.refreshToken) {
+    if (!current?.sessionActive || !sameStoredToken(current.refreshToken, stored.refreshToken)) {
       throw new NotAuthenticatedError();
     }
-    await db.authCache.update(row.userId, {
-      accessToken: tokens.accessToken,
-      refreshToken: tokens.refreshToken,
-    });
+    await db.authCache.update(row.userId, sealed);
   });
 
   return tokens.accessToken;
@@ -178,11 +197,13 @@ async function requestNewTokens(startedWith) {
 // that can take. A tab that closes mid-refresh releases the lock with it.
 //
 // Web Locks exist only in secure contexts: HTTPS, localhost and 127.0.0.1, so
-// the dev servers, the preview and the HTTPS tunnel all have them. A phone
-// opening the app over plain http on a LAN address does not. There the refresh
-// runs unlocked, as it always did, and the re-read in requestNewTokens still
-// catches a rotation another tab has already finished. Only two refreshes
-// truly at the same moment can collide.
+// the dev servers, the preview and the HTTPS tunnel all have them. The app no
+// longer runs anywhere else: without a secure context there is no WebCrypto,
+// and it refuses to sign in (see crypto/cipher.js). The fallback below stays
+// for a browser that has WebCrypto but not Web Locks: the refresh runs
+// unlocked, and the re-read in requestNewTokens still catches a rotation
+// another tab has already finished. Only two refreshes truly at the same
+// moment can collide.
 function withRefreshLock(task) {
   const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
   if (!locks) return task();
@@ -217,8 +238,13 @@ export async function apiFetch(path, { method, body, auth = true, responseType, 
   const options = { method, body, responseType, timeoutMs };
   if (!auth) return send(path, options);
 
-  const row = await getAuthRow();
-  if (!row?.sessionActive || !row.accessToken) throw new NotAuthenticatedError();
+  const stored = await getAuthRow();
+  if (!stored?.sessionActive || !stored.accessToken) throw new NotAuthenticatedError();
+  // The tokens are sealed with the data key (db/sealed.js), so a locked app
+  // cannot reach the server as anybody: that is the point. Nothing falls back
+  // to a request without them.
+  if (!isUnlocked()) throw new LockedError();
+  const row = { ...stored, ...(await openTokens(stored)) };
 
   try {
     return await send(path, { ...options, accessToken: row.accessToken });

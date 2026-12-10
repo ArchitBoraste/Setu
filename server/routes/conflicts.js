@@ -2,7 +2,6 @@ import express from "express";
 import { pool } from "../db/index.js";
 import { requireAuth, requireLiveRole, requireRole } from "../middleware/auth.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
-import { RESOLVED_DEVICE_ID } from "../sync/pushRules.js";
 import {
   EXISTENCE,
   RESOLUTION,
@@ -12,6 +11,9 @@ import {
 import { SERVER_TIME_FORMAT } from "../sync/serverTime.js";
 import { writeServerVersion } from "../sync/serverWrite.js";
 import { detectAfterWrites } from "../duplicates/duplicateDetection.js";
+import { sensitiveFieldsOf } from "../masking/maskRules.js";
+import { fillSensitiveAnswers, loadSensitiveFields } from "../masking/sensitiveFields.js";
+import { toConflictView } from "../sync/conflictView.js";
 
 const router = express.Router();
 
@@ -117,85 +119,6 @@ const CONFLICT_PAGE = `
 // separate query shape — the keyset disjunct is simply dead weight on it.
 const EPOCH_CURSOR = "1970-01-01 00:00:00.000000";
 
-/** The API shape. Two copies, side by side, plus who and when for each. */
-function toConflictView(row) {
-  return {
-    id: row.id,
-    recordId: row.recordId,
-    // What workers call the household. Null for a record an older build
-    // inserted, until migration 010 is run again.
-    shortCode: row.shortCode,
-    // The village the household belongs to. Null for a record with no area.
-    areaName: row.areaName,
-    status: row.status,
-    resolution: row.resolution,
-    createdAt: row.createdAt,
-    resolvedAt: row.resolvedAt,
-    resolvedBy: row.resolvedById
-      ? { id: row.resolvedById, name: row.resolvedByName }
-      : null,
-
-    // The copy that lost. `receivedAt` is when the push was rejected, not when
-    // the household was visited — record_conflicts has no capture time, and
-    // naming it "received" keeps the screen from claiming one it does not have.
-    submitted: {
-      payload: row.submittedPayload,
-      // Whether the losing push was a deletion: true, false, or null when it
-      // was not recorded. Three values, not two, because the screen promises
-      // different things for each — keeping a known deletion deletes the
-      // record, keeping a known live edit restores it, and keeping an unknown
-      // does neither. Collapsing null into false would have the preview promise
-      // a restore the server then refuses to carry out.
-      deleted: row.submittedDeleted === null ? null : row.submittedDeleted === 1,
-      formType: row.submittedFormType,
-      formVersion: row.submittedFormVersion,
-      baseVersion: row.baseVersion,
-      collidedWithVersion: row.serverVersion,
-      byId: row.submittedById,
-      byName: row.submittedByName,
-      deviceId: row.submittedDeviceId,
-      receivedAt: row.createdAt,
-    },
-
-    // What the resolution replaced, for kept_client and merged. Null for open
-    // conflicts, for kept_server (nothing replaced), and for anything resolved
-    // before migration 002 — whose replaced version was overwritten with no copy
-    // kept, and is gone. `resolution` beside it is what lets the screen tell the
-    // last case apart from the other two.
-    superseded:
-      row.supersededPayload === null
-        ? null
-        : {
-            payload: row.supersededPayload,
-            version: row.supersededVersion,
-            formType: row.supersededFormType,
-            formVersion: row.supersededFormVersion,
-          },
-
-    // The record as it stands now.
-    current: {
-      payload: row.currentPayload,
-      formType: row.currentFormType,
-      formVersion: row.currentFormVersion,
-      version: row.currentVersion,
-      deviceId: row.currentDeviceId,
-      // A version written by a resolution has no authoring device; the screen
-      // says "resolved on the server" rather than printing the nil UUID at a
-      // supervisor as though a phone called itself that.
-      writtenByResolution: row.currentDeviceId === RESOLVED_DEVICE_ID,
-      capturedById: row.currentCreatedById,
-      capturedByName: row.currentCreatedByName,
-      // Whose change the server last accepted. Now that workers in one area
-      // edit each other's records, this — not the captor — is usually the
-      // person the losing push collided with. Null when not recorded.
-      updatedByName: row.currentUpdatedByName,
-      capturedAt: row.currentCreatedAt,
-      updatedAt: row.currentUpdatedAt,
-      deletedAt: row.currentDeletedAt,
-    },
-  };
-}
-
 /**
  * The queue: conflicts for the caller's organisation, oldest first.
  *
@@ -260,9 +183,10 @@ router.get(
     const hasMore = rows.length > pageSize;
     const page = hasMore ? rows.slice(0, pageSize) : rows;
     const last = page[page.length - 1];
+    const byForm = await loadSensitiveFields(pool, req.user.organizationId);
 
     res.json({
-      conflicts: page.map(toConflictView),
+      conflicts: page.map((row) => toConflictView(row, byForm)),
       hasMore,
       nextCursor:
         hasMore && last ? { createdAt: last.createdAt, id: last.id } : null,
@@ -291,7 +215,7 @@ router.post(
       return res.status(400).json({ error: "conflict id must be a UUID" });
     }
 
-    const { resolution, payload } = req.body ?? {};
+    const { resolution, payload, picks } = req.body ?? {};
 
     const conn = await pool.getConnection();
     try {
@@ -322,7 +246,8 @@ router.post(
           `SELECT id, organization_id AS organizationId, area_id AS areaId,
                   form_type AS formType, form_version AS formVersion, payload,
                   version,
-                  DATE_FORMAT(deleted_at, '${SERVER_TIME_FORMAT}') AS deletedAt
+                  DATE_FORMAT(deleted_at, '${SERVER_TIME_FORMAT}') AS deletedAt,
+                  DATE_FORMAT(consent_withdrawn_at, '${SERVER_TIME_FORMAT}') AS consentWithdrawnAt
              FROM records WHERE id = ? FOR UPDATE`,
           [peek.recordId]
         );
@@ -333,6 +258,17 @@ router.post(
         if (!record || record.organizationId !== req.user.organizationId) {
           await conn.rollback();
           return res.status(404).json({ error: "Conflict not found." });
+        }
+
+        // A withdrawn record is never written again. Withdrawal closes the
+        // record's open conflicts, so the status check below refuses these
+        // too; this says why, and holds if that ever changes.
+        if (record.consentWithdrawnAt !== null) {
+          await conn.rollback();
+          return res.status(409).json({
+            error: "Consent for this record was withdrawn and its answers erased.",
+            reason: "consent_withdrawn",
+          });
         }
 
         // Re-read under the lock. This is the double-apply guard: two
@@ -372,11 +308,26 @@ router.post(
           [record.organizationId, record.formType, record.formVersion]
         );
 
+        // Sensitive answers in a merge come from the two copies locked above,
+        // never from the request: see fillSensitiveAnswers.
+        const mergedPayload =
+          resolution === RESOLUTION.MERGED
+            ? fillSensitiveAnswers(payload, {
+                sensitive: sensitiveFieldsOf(
+                  await loadSensitiveFields(conn, record.organizationId),
+                  record.formType
+                ),
+                picks,
+                worker: conflict.payload,
+                server: record.payload,
+              })
+            : payload;
+
         const plan = planResolution({
           resolution,
           conflict,
           record,
-          mergedPayload: payload,
+          mergedPayload,
           recordDefinition: recordDefinition ?? null,
         });
 

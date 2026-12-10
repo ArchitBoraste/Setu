@@ -18,6 +18,8 @@ No code in `client/src` may assume the internet exists. If a feature breaks when
 
 Four surfaces are the deliberate exception, online-only by design and saying so on screen: conflict resolution (`client/src/conflicts`, `/api/conflicts`), record review (`client/src/reviews/ReviewQueueScreen.jsx` and `reviewService.js`, `/api/reviews`, `/api/records/:id/review`), duplicate decisions (`client/src/duplicates/DuplicateQueueScreen.jsx` and `duplicateService.js`, `/api/duplicates`) and admin (`client/src/admin`, `/api/admin`). All four are privileged decisions that two offline devices would make in an order nobody chose. None is on the path a field worker uses to capture or sync, and none may become one. A worker learns of a review through the sync feed (`/api/sync/reviews`), which only reads, and of a removed duplicate as an ordinary tombstone in their pull.
 
+Withdrawing consent and revealing a sensitive answer (`client/src/masking/revealService.js`, `/api/records/:id/withdraw-consent`, `/api/records/:id/reveal`) are online-only for the same reason and live on those screens. The access log (`client/src/admin/AccessLogScreen.jsx`, `/api/admin/access-log`) is part of admin. A worker learns of a withdrawal only through their pull or a refused push, and their phone then deletes the record.
+
 Supervisor reporting is online-only too, for a gentler reason: the dashboard, its charts and the CSV and Excel exports (`client/src/dashboard`, `/api/dashboard`, `/api/dashboard/analytics`, `/api/export`) decide nothing and write nothing, and a count cached on a phone would look current when it is not. Supervisors and admins only, with `requireLiveRole`. Their times are ISO 8601 in `APP_TIMEZONE` (default Asia/Kolkata), not the sync API's DATETIME text, because nothing reads them back as a cursor and "today" for visits due is that zone's today.
 
 ## Who sees which records: area-based sharing
@@ -58,6 +60,47 @@ Supervisor reporting is online-only too, for a gentler reason: the dashboard, it
 - **On the server**, `record_match_keys` holds each record's normalised keys (written with a version guard), and `duplicate_flags` holds one row per unordered pair (`UNIQUE(pair_low, pair_high)` on generated columns), so A-B and B-A are one flag. A dismissed pair is never flagged again.
 - The supervisor queue is `GET /api/duplicates?status=open|dismissed|resolved` (keyset paging on `(created_at, id)`). "Not duplicates" dismisses. "Remove" names the record to remove and both versions shown on screen. It locks both records `FOR UPDATE` in id order, then the flag, and answers 409 for either record already deleted, an open conflict on the record being removed, or a stale version on either side. It writes the tombstone through `server/sync/serverWrite.js`, the same write the conflict resolver uses (version + 1, `device_id` = the nil UUID, `updated_by` = the supervisor), and keeps the removed record's payload in the flag row.
 
+## Consent (DPDP Act 2023)
+
+- **A form version may require consent** (`form_definitions.requires_consent`, `consent_statement`, migration 012). The admin ticks "Requires consent" and writes the statement in any script; it is NFC-normalised and trimmed, and like the fields it is part of the version, immutable once published. Rules: `server/consent/consentRules.js`, mirrored by `client/src/consent/consentRules.js` (parity test `client/test/consentParity.test.js`).
+- **On the phone, a NEW record on such a version shows the statement first** (`ConsentPrompt.jsx`): "Consent given (verbal)" opens the form, "Consent refused" saves nothing and keeps no trace. Offline, like all capture. An edit never asks again.
+- **The consent block** `{ given: true, method: "verbal", formVersion, statementHash, capturedBy, capturedAt }` travels in the push envelope as `consent`, **sent and read on INSERT only** (like `shortCode`), and stored in `records.consent`, never changed after. `statementHash` is SHA-256 of the statement's UTF-8 bytes, lower-case hex, computed on the phone by `client/src/lib/sha256.js` (no dependency). `capturedBy` is overwritten with the pusher's id; `capturedAt` is the phone's clock, informational only.
+- **The server REJECTs `consent_missing`** (final) when a consent-required version's insert has no block, or one with the wrong version, hash, method or shape. The insert also writes a `consent_events` 'given' row in the same transaction.
+- **Withdrawal is an erasure**, `POST /api/records/:id/withdraw-consent { reason }` (supervisor/admin, `requireLiveRole`, reason 3–500 characters), one transaction in `server/consent/withdrawConsent.js`. It locks the record `FOR UPDATE` first, then:
+  - writes a tombstone through `serverWrite.js` with payload `{}`, keeping an existing `deleted_at`;
+  - sets `records.consent_withdrawn_at`;
+  - closes open conflicts as `kept_server`;
+  - empties every conflict copy;
+  - empties `duplicate_flags.removed_payload` and redacts the reasons of every flag naming the record (a distance is a location);
+  - blanks `record_match_keys` at the new version, so a late detection cannot write them back;
+  - sets every review's remarks to `[redacted]`;
+  - writes a `consent_events` 'withdrawn' row.
+
+  `WITHDRAWAL_SCRUB` lists every column scrubbed and every column kept with why, and `server/test/withdrawConsent.test.js` fails if a table gains a JSON or text column it does not list. Kept: the short code, the consent block (hash and version, no answers), consent events and the access log.
+- **A push for a withdrawn record is REJECTed `consent_withdrawn` whatever its base version**, checked right after the lock, before `mayWrite`. Resolving its conflict answers 409, and so does revealing it. Exports never include it.
+- **The phone purges a withdrawn record: the row, its unsent edits, its conflict and notice copies, and its review** (`client/src/records/consentPurge.js`). It learns of the withdrawal three ways: a push answered `consent_withdrawn`, a pulled row with `consentWithdrawnAt` (`PULL_ACTION.PURGE`), or a resolution whose record carries it (`RESOLUTION_ACTION.PURGE`). Each is decided before any other rule. This is the one exception to the unsent-work rule below; see Offline-first invariants.
+
+## Sensitive fields and the access log
+
+- **A field may be marked `sensitive` in a form version.** Once a published version marks a key, every later version must too (`checkKeyStability`).
+- **The server is the boundary.** Every supervisor and admin read API masks sensitive answers before they leave the server:
+  - `GET /api/reviews`
+  - `GET /api/records/:id/review`
+  - `GET /api/conflicts` (with `sensitiveDiffers`, because two masks can look alike)
+  - `GET /api/duplicates`
+  - the CSV and Excel exports (masked columns' headers end " (masked)")
+
+  `/api/dashboard` and `/api/dashboard/analytics` return aggregates only. Masking rules: `server/masking/maskRules.js`, a byte-identical copy of `client/src/masking/maskRules.js` (parity test `client/test/maskRulesParity.test.js`). Phone: last 4 digits. Text: first character + `•••`. Date: year only. Location: 2 decimals. Number, choice, yes/no and unknown types: `•••`. `server/test/maskedEndpoints.test.js` fails if a route file returns a payload without masking it.
+- **A conflict merge never carries a sensitive value from the screen.** The client sends `picks` (`server`/`worker` per key), and the resolve route fills each sensitive key from the locked copy picked (`fillSensitiveAnswers`), ignoring the request's value.
+- **Reveal**: `POST /api/records/:id/reveal { field, reason }`, supervisor/admin, `requireLiveRole`, reason 3–200 characters. It answers the record's CURRENT value of one marked field and writes a `sensitive_access_log` 'reveal' row before it answers. A failed log write means no value. Rate limit: 30 reveals per user per 15 minutes, in memory (`server/masking/revealLimits.js`, the login limiter's approach); 429 with `Retry-After`.
+- **Admin-only unmasked export**: `POST /api/export/sensitive/records.csv|.xlsx { formType, includeDeleted?, reason }` (`requireRole("admin")` + `requireLiveRole("admin")`). It writes an 'export' log row before the first byte is sent.
+- **Access log screen**: admin-only, `GET /api/admin/access-log` with keyset paging on `(accessed_at, id)` DESC and filters for user and date range (the analytics day cut). Lazy chunk `AccessLogScreen-*`. The log holds field keys and reasons, never values.
+- **The sync feeds mask for supervisors and admins** (`server/masking/syncMasking.js`). They capture and edit on the phone like workers, so their sync cannot simply stop; instead `GET /api/sync/pull`, `/api/sync/resolutions` (record, filed and replaced copies) and the push answers (conflict copy, and the accepted record as `payload` + `maskedFields`) carry sensitive answers masked, each record naming its `maskedFields`. A field worker's feeds stay whole. `server/test/syncMasking.test.js` holds the route to it.
+  - **A mask in a push means "not changed by me".** `validateEnvelope` leaves masked sensitive answers (`isMaskedValue`: exactly a shape `maskValue` writes) out of its check; `applyOne`, after the `FOR UPDATE` lock and before `classifyPush`, puts the stored answer back (`restoreMaskedAnswers`, also for a stale base, so a conflict copy never holds a mask), then validates the whole payload. An insert carrying a mask is REJECTed `sensitive_masked` (final). No mask is ever stored. This applies to every role, because a worker on a phone a supervisor also uses can meet masks.
+  - **On the phone, a masked answer is read-only** (`client/src/masking/lockedAnswers.js`), and for a supervisor or admin every sensitive field of a record already on the server is. The edit shows the mask and the save sends back exactly what the row held.
+  - **Rows already on a phone are swapped to the right shape by its next sync.** `maskRefetchNeeded` (`client/src/sync/pullRules.js`) re-reads the whole scope, without the cursor or the device-id exclusion, when a synced row the user may see is held whole on a supervisor's phone or masked on a worker's; `classifyPulledRow` then OVERWRITEs a synced row at the same version whose `maskedFields` differ. A supervisor's phone also masks the conflict and notice copies it holds (`maskHeldCopies`). Unsent rows are never touched.
+- **On a worker's phone, sensitive answers are shown masked with a local "Show sensitive answers" toggle** (`client/src/masking/deviceMasking.js`). It is not logged and **is not a boundary**: the phone holds full values in IndexedDB (encrypted at rest, see Encrypted local storage) because the worker needs them at the household.
+
 ## Charts, Excel and PDF reports
 
 - **Charts live in one lazy chunk** (`client/src/dashboard/reporting/`, loaded by `React.lazy` from `DashboardScreen.jsx`). `vite.config.js` keeps `reporting-*` out of the precache and caches it at runtime, so field workers never download Chart.js. Nothing outside that folder may import `chart.js`, `react-chartjs-2` or the folder's modules statically, or it lands in every worker's shell.
@@ -65,13 +108,41 @@ Supervisor reporting is online-only too, for a gentler reason: the dashboard, it
 - **The Excel export has no apostrophe guard, by design.** In exceljs a JavaScript string always becomes a string cell; only a `{ formula }` object becomes a formula, and `server/export/xlsxRules.js` never builds one. Excel does not re-parse stored strings, so `=1+1` stays text, and prefixing `'` would corrupt the value. The CSV guard is needed because a CSV has no cell types.
 - **The PDF report is printed by the browser, not built on the server.** "Download PDF" opens a print layout (`ReportView.jsx`, `report.css`) and calls `window.print()`. pdfkit and pdfmake do not shape Devanagari: conjuncts and vowel signs come out broken. They would also need a Devanagari font shipped and a second, server-side copy of every chart. The browser already shapes the text and draws the charts on screen. The cost is that what you get depends on the browser (see Known gaps).
 
+## Encrypted local storage
+
+**Threat model.** Protects household data on a lost or stolen phone, or a copied browser profile: what IndexedDB holds is ciphertext, and the key exists only in memory while the app is unlocked. It does **not** protect against someone using an unlocked app, or against XSS or malware in the page: both see what the app sees.
+
+- **Secure context only.** WebCrypto exists only over HTTPS or on localhost. Without it the app shows "This app needs a secure connection (HTTPS or localhost)" and offers neither sign-in nor capture. There is no plaintext fallback. The demo runs on localhost and over the Cloudflare tunnel (HTTPS); a phone on `http://192.168.x.x` cannot use the app.
+- **`client/src/crypto/cipher.js` is the only file in `client/src` that touches WebCrypto.** AES-GCM-256, envelope `{ v: 1, iv, ct }` with a fresh 12-byte IV per write, additional data `setu:<table>:<id>:<field>`, so a ciphertext copied into another record or field does not open.
+- **Keys** (`crypto/keyring.js`). A random data key (DEK) per user per install, stored only wrapped:
+  - under the password: PBKDF2-SHA-256, 600,000 iterations, a 16-byte salt, run once per sign-in or unlock, then HKDF with two info strings for the wrapping key and the offline verifier. The verifier cannot unwrap anything. Both live in `authCache` (`kdf`, `offlineVerifier`, `keyId`, `wrappedDek`), so they exist only for the one user signed in there;
+  - under the user's **recovery key**: 32 random bytes per user, made at their first online sign-in after migration 013, stored in `users.recovery_key_enc` under `RECOVERY_MASTER_KEY` (`server/auth/recoveryKeys.js`), and sent **only** with a successful online sign-in by an active user. The wrapping lives in Dexie `keyring` (one row per user per install), which another user's sign-in keeps, because nothing on the phone can open it.
+
+  An online sign-in finds the DEK (password wrapping, else recovery wrapping, else a new one) and re-wraps it under the password just accepted. That is how a phone recovers after an admin resets a password, and it is all an online password change does: **nothing is re-encrypted.** A deactivated user gets no recovery key, so their data stays locked.
+- **The unlocked DEK is a non-extractable CryptoKey held only in `crypto/keySession.js`**, never in IndexedDB (not even as a CryptoKey, which the browser would write to disk), localStorage, sessionStorage or a cookie. Beside it sits a cache of opened values, keyed by table, id and field and checked against the envelope's IV.
+- **Locking.** A reload with a live session shows **Unlock** (password only, same lockout counter as offline sign-in), and **nothing touches the network until it succeeds**. The app also locks after 15 minutes idle (`VITE_AUTO_LOCK_MINUTES`; checked again when the page becomes visible) and on sign-out and Remove account, which drop the key and empty the cache. Locked, the record screens are unmounted and sync does not run (`summary.locked`, which the screen explains).
+- **What is sealed** (`client/src/db/sealed.js`, `SEALED_FIELDS`):
+  - `records`: `payload`, `consent`, `serverConflict`, `resolvedNotice`, `syncError`, `createdByName`, `updatedByName`;
+  - `reviews`: `remarks`, `reviewedByName`;
+  - `authCache`: `accessToken`, `refreshToken`.
+
+  **What stays plaintext** (`PLAIN_FIELDS`, needed for indexes, sync and counts): ids, organisation, area, form type and version, `createdBy`/`lastEditedBy` (user ids), device id, `maskedFields` (field keys only), version, `syncedVersion`, `syncState`, short code, timestamps, `deletedAt`, `sealedWith`. `authCache` keeps only non-secret metadata in the clear (user id, phone, name, role, area, wrapped keys, salt, verifier). `client/test/atRest.test.js` fails if a stored field is on neither list, or if a known household string, staff name or token appears anywhere in IndexedDB.
+- **Every write of a sealed field goes through `db/sealed.js`**, and every read of one comes back through it opened. Inside a Dexie transaction crypto runs through `Dexie.waitFor`, because an await on WebCrypto would let the transaction commit. Pull pages, push answers and reviews are sealed in parallel before their transaction opens.
+- **Shared phones: per-user keys.** Each sealed row carries `sealedWith` (a random key id, nothing personal). A user opens only rows sealed with their own key:
+  - A row sealed for someone else that holds their **unsent work or an unread notice** (`heldForItsOwner`) is never touched by another user's sync. The one exception is the consent purge, which deletes it.
+  - Any other row sealed for someone else is a copy of the server's record. `keyRefetchNeeded` (`sync/pullRules.js`) makes the incoming user's next pull re-read their whole scope, without the cursor or the device-id exclusion, and the copy is replaced, sealed for them. This costs one full pull each time the phone changes hands, like masking.
+  - Reviews sealed for someone else are re-read from the start of the reviews feed the same way.
+- **Migration.** A Dexie upgrade has no key, so v11 only adds `keyring`. The first unlock seals the plaintext rows this user may claim (their unsent work and any synced row) in batches of 200, with progress in meta (`sealMigration:<keyId>`), so an interruption resumes. Reads accept both shapes until then. After the pass, a claimable plaintext row is logged as a bug. An `authCache` row from before holds a bcrypt `offlineHash`: the first password it accepts (online or offline) makes the DEK, replaces the hash with the new verifier, and seals the tokens.
+- **Sync.** The push opens rows just before sending, and everything the server answers or sends is sealed before it is stored. Masked-field rules and the consent purge read only plaintext metadata or opened rows, and keep working.
+
 ## Conventions
 
 - API responses are **camelCase**. SQL columns are snake_case, so alias them: `full_name AS fullName`. Never `SELECT *` in a route.
 - All client fetches go through `apiFetch` in `client/src/lib/api.js`, always with relative `/api/...` paths. An absolute URL bypasses the Vite dev proxy and production Nginx.
 - Conventional commits: `feat:`, `fix:`, `chore:`, `docs:`.
-- **Supervisor and admin screens load lazily, out of the precache.** Dashboard, reviews, duplicates, conflicts and admin are `React.lazy` chunks named after their files (`DashboardScreen-*`, `AdminScreen-*`, ...), loaded from `App.jsx` through `components/LazyScreen.jsx` and cached at runtime under `setu-screens` by the charts' JS/CSS-only rule; the charts load lazily inside the dashboard. A new supervisor-only screen goes in `SUPERVISOR_SCREENS` and `SCREEN_CHUNK_URL` in `vite.config.js`. List only chunks named after a lazy screen, never a shared chunk the bundler names after a module. The build fails (`checkLazyChunks`) if the shell imports a listed chunk, a runtime pattern misses one, or a listed name produces none. `client/test/lazyChunks.test.js` fails if anything else imports these modules statically.
+- **Supervisor and admin screens load lazily, out of the precache.** Dashboard, reviews, duplicates, conflicts, admin and the access log are `React.lazy` chunks named after their files (`DashboardScreen-*`, `AdminScreen-*`, ...), loaded from `App.jsx` through `components/LazyScreen.jsx` and cached at runtime under `setu-screens` by the charts' JS/CSS-only rule; the charts load lazily inside the dashboard. A new supervisor-only screen goes in `SUPERVISOR_SCREENS` and `SCREEN_CHUNK_URL` in `vite.config.js`. List only chunks named after a lazy screen, never a shared chunk the bundler names after a module. The build fails (`checkLazyChunks`) if the shell imports a listed chunk, a runtime pattern misses one, or a listed name produces none. `client/test/lazyChunks.test.js` fails if anything else imports these modules statically.
 - Comment the **why**, not the what.
+- **Never call `crypto.subtle` outside `client/src/crypto/cipher.js`**, and never write a sealed field (`SEALED_FIELDS`) except through `client/src/db/sealed.js`.
 - The developer runs **Windows PowerShell**, so commands must never use `<` input redirection; use `Get-Content file | mysql ...` instead.
 
 ## Offline-first invariants — do not break these
@@ -84,10 +155,13 @@ Supervisor reporting is online-only too, for a gentler reason: the dashboard, it
 - **A cursor is stamped with the server's scope key and honoured only in that scope.** The device stores `{ until, scope }` and sends both; the server ignores `since` if the scope is no longer the user's (moved area, role change) and reads from the beginning. Never key the cursor on the device's own idea of its area — it is stale on exactly the sync that matters.
 - **The push queue is selected by `lastEditedBy` (who made the unsent change), never `createdBy`.** Otherwise one worker's edit to another's record is never pushed, or is pushed under the wrong identity on a shared phone. The unsynced counts use the same rule.
 - **A row holding another user's unsent change cannot be edited on that phone** until that user syncs; editing on top would send their work under your name.
+- **Unsent work is never overwritten or dropped by sync, with ONE exception: a record whose household withdrew consent.** Its answers are what the household asked to have destroyed, the server has destroyed its own copies, and any push of it is refused. So the phone hard-deletes the row, its unsent edits (whoever made them), its conflict and notice copies, and its review (`client/src/records/consentPurge.js`). Nothing else may delete unsent work. The purge leaves the device id alone, which the device-id rule below allows only because a withdrawn record is never meant to come back: its tombstone carries the nil device id, so no pull leaves it out, and it is purged again whenever it arrives.
 - **Sync order is push, then pull.** Pulling first returns stale versions of rows the device is about to overwrite. The pull is three feeds read in one window `(since, until]` under one scope key: resolutions, then reviews, then record pages. **The cursor moves only after all three.** A feed that saved its own cursor could move past rows another feed never delivered.
-- **A pull leaves out the rows this install wrote last.** The device sends its device id on `GET /api/sync/pull`, and the server skips rows whose `device_id` matches, because that install already holds them (otherwise every push came back once as a wasted download). This is safe only while **an install's device id never outlives its records**: `removeAccountFromDevice()` clears both together, and anything else that deletes local records must remove the device id too.
-- **`authCache` holds exactly one row** — the person signed in on this device. Never cache another user's hash or tokens.
-- The client decides what to *render*; the server decides what is *allowed*. Always re-check roles from the verified JWT, never from anything the client sends. Privileged online routes (`/api/conflicts`, `/api/reviews`, `/api/records/:id/review`, `/api/admin`) also re-check active and role in the database with `requireLiveRole`.
+- **A pull leaves out the rows this install wrote last.** The device sends its device id on `GET /api/sync/pull`, and the server skips rows whose `device_id` matches, because that install already holds them (otherwise every push came back once as a wasted download). This is safe only while **an install's device id never outlives its records**: `removeAccountFromDevice()` clears both together, and anything else that deletes local records must remove the device id too. The consent purge is the one exception, for the reason given above.
+- **`authCache` holds exactly one row** — the person signed in on this device. Never cache another user's hash, verifier, password-wrapped key or tokens. `keyring` may hold a row per user, because a recovery-wrapped key cannot be opened on the phone.
+- **The data key exists only in memory** (`crypto/keySession.js`), as a non-extractable CryptoKey. Nothing writes it, or anything opened with it, to any storage. A locked app reads no record and reaches no server.
+- **Unsent work sealed with another user's key is theirs.** No sync, migration or refetch of another user rewrites it; only the consent purge deletes it.
+- The client decides what to *render*; the server decides what is *allowed*. Always re-check roles from the verified JWT, never from anything the client sends. Privileged online routes (`/api/conflicts`, `/api/reviews`, `/api/records/:id/review`, `/api/records/:id/reveal`, `/api/records/:id/withdraw-consent`, `/api/export/sensitive/*`, `/api/admin`) also re-check active and role in the database with `requireLiveRole`.
 
 ## Known gaps (do not "fix" silently — raise them first)
 
@@ -103,7 +177,7 @@ Auth
 
 Areas
 - Moving a household or reassigning a worker between areas has no automatic device cleanup; see docs/design/household-move.md.
-- Reassigning a worker does not remove the old area's records from their phone. The list hides them, but IndexedDB keeps them, so a lost phone still exposes the old area until the account is removed.
+- Reassigning a worker does not remove the old area's records from their phone. The list hides them, but IndexedDB keeps them (encrypted), so a lost phone whose password is guessed, or one taken while unlocked, still exposes the old area until the account is removed.
 - A worker moved to another area has pending edits to old-area records refused as `forbidden` (and hidden from their list), and never receives resolutions for conflicts they raised there; such a row stays locked, hidden, on their phone. Captures made before the move but pushed after it are filed under the NEW area.
 - There is no way to move a household between areas. Changing `records.area_id` by hand does not move `updated_at`, so devices in the new area never receive the record and devices in the old one keep their copy.
 - Records created before migration 004 keep `area_id` and `updated_by` NULL (visible to their creator and supervisors only; last editor shown as "not recorded"). They are deliberately not backfilled.
@@ -114,7 +188,7 @@ Sync
 - Idempotency remembers one writer: `records.device_id` holds only the last accepted device, so a retry that outlives another device's edit is filed as a false conflict instead of a replay. Area sharing makes this likelier: several phones now write the same records.
 - `PULL_COMMIT_LAG_MS` (1s) is a judgement, not a proof: a push or resolve transaction held open longer can commit below a cursor already handed out, and that row is never delivered.
 - Tombstones are never pruned, on the server or on any device that pulled them.
-- Supervisors and admins pull the whole organisation onto one device, so one lost supervisor phone exposes every household. A field worker's phone exposes their whole area, not only their own captures.
+- Supervisors and admins pull the whole organisation onto one device, so one lost supervisor phone, if taken unlocked or its password guessed, exposes every household's non-sensitive answers (sensitive ones arrive masked). A field worker's phone exposes their whole area that way, not only their own captures, in full. At rest the answers are encrypted.
 - The resolutions feed for supervisors and admins is narrower than their pull: only conflicts they raised or records they captured. A field worker's feed covers every record their pull covers.
 - A sync during which the user's area or role changes stops with the cursor unmoved (`scopeChanged`); the next sync re-reads the new scope from the beginning.
 - On a shared phone, a supervisor's organisation-wide pull moves a worker's rows forward, so that worker is not told about a resolution the supervisor's pull already applied.
@@ -163,7 +237,49 @@ Duplicates
 - Records captured under a form version without marked fields are never matched, on the server or the phone. Marking fields in a later version does not reach them: an edit keeps a record on its own version, and nothing re-scores old records.
 - Detection runs after the response, so a crash between the commit and detection loses that record's flags until its next edit. A record removed as a duplicate leaves the worker's list at their next pull with no notice saying why.
 - The device's check sees only the records on that phone. Two workers on two phones can still capture the same household; the server flags the pair after both push.
-- The removed payload is kept in `duplicate_flags.removed_payload`. There is no restore button: undoing a removal means an admin copying it back by hand.
+- The removed payload is kept in `duplicate_flags.removed_payload`. There is no restore button: undoing a removal means an admin copying it back by hand. If the removed record's household later withdraws consent, that payload is emptied too.
+
+Consent
+- **Deploy order:** apply migration 012, start the new server, then ship the client. **Publish a consent-required form version only once every phone runs the new client.** An older build captures on it without asking and without a consent block, and its push is REJECTed `consent_missing`, which is final. The household was never asked, so the record cannot be fixed on the phone.
+- Consent is recorded as "verbal", a tap by the worker. Nothing proves the household heard the statement. `capturedAt` is the phone's clock.
+- Withdrawal reaches a phone only through a pull in that phone's scope or a refused push. A worker moved out of the record's area keeps their hidden copy until the account is removed from the phone. A phone that never syncs again keeps it forever.
+- Records captured before a version required consent, or on a version that never did, have `consent` NULL and can still be withdrawn. Withdrawal does not need a consent block.
+- A withdrawal reason is free text kept in `consent_events`, on purpose. The screen says not to write the household's details in it; nothing enforces that.
+- Withdrawal is irreversible: no restore, not even by hand. The answers are gone from every table the server keeps. Backups and logs outside the database are not touched.
+- `bench/lib/device.js` and `docs/evaluation.md` do not model consent or the purge: the bench pushes no consent block and its forms never require one.
+
+Masking
+- **Deploy order for masked sync:** ship the server, then the client. An older supervisor client against the new server holds masks with no read-only fields: a masked text answer saves and is put back by the server, but a masked number, date, location or choice fails the phone's own check, so that supervisor cannot save an edit to such a record until updated.
+- A supervisor's or admin's phone still holds whole answers in its **unsent** work (their own captures and edits not yet accepted, and the conflicted rows they hold): sync never touches unsent rows. After the next accepted push the row is replaced by the masked echo.
+- A phone shared between a supervisor and a field worker swaps its rows' shape each time it changes hands, at the cost of one full pull of the incoming user's scope. Until the worker syncs, their area's sensitive answers show as masks (read-only) on that phone.
+- A supervisor or admin cannot change a sensitive answer from the phone at all, even one they can reveal online. There is no online edit either.
+- On a supervisor's phone, everything that reads answers sees masks: local search by name, the "possible duplicate" check before saving (a masked phone or name never matches), and Visits due when the follow-up date is sensitive. The server still flags duplicates after the push.
+- A real answer shaped exactly like a mask (a text field answered "S•••", a choice option "•••") is read as a mask: on an update it means "unchanged", on an insert the record is refused `sensitive_masked`.
+- `bench/lib/device.js` and `docs/evaluation.md` do not model masked sync: the bench's devices are field workers on forms with no sensitive fields.
+- Device masking is a screen courtesy, not a control. A worker's phone holds full values, and its reveal is not logged.
+- Reveal answers the record's current value only. On the conflict screen the worker's losing copy and a replaced version show masked with no Reveal, so a supervisor merging sensitive answers chooses a side by `sensitiveDiffers` alone.
+- The reveal rate limit is in memory and per process, like the login limiter. A restart forgets it, and several processes would each allow their own 30. Refusals for a missing record or an unmarked field still count.
+- The access log is append-only only by convention: nothing in the database stops an admin with SQL access from editing it. It records field keys and reasons, never values. A reveal or export whose request failed after the log write is still logged.
+- An unmasked export is the organisation's sensitive data in a file the app no longer controls. The log says who exported which form and why.
+- Masking a location to 2 decimals leaves about 1 km. In a small village that can still identify a household.
+- The supervisor screens share a small `RevealField-*` chunk (about 3 kB) that the bundler names after a module, so it is precached on every phone (see Conventions).
+
+Encrypted storage
+- **Deploy order:** set `RECOVERY_MASTER_KEY` (the server refuses to boot in production without it), apply migration 013, start the new server, then ship the client. Never change the master key once phones are in use: every stored recovery key becomes unreadable, and a phone reset afterwards cannot get its data back.
+- The server still sends the bcrypt `offlineHash` at login, only so older builds keep signing in offline until they update. The new client ignores it. Drop it, and its half-second bcrypt per login, once every phone runs the new client.
+- No WebCrypto means no app: plain-http LAN testing is gone. Use localhost, the HTTPS tunnel, or Chrome's "Insecure origins treated as secure" flag on a test phone.
+- The password-wrapped key and the offline verifier are on the phone, so a thief can guess passwords offline. PBKDF2 at 600,000 iterations slows each guess, but a weak password stays weak. An unlock costs about 0.12 s in Node on a desktop; on a low-end phone it is several times that (not measured on a phone).
+- A server breach plus a stolen phone opens that phone: the recovery key and its master key are both server-side. A database dump alone does not, because the master key lives in the environment.
+- The DEK is never rotated. A password change re-wraps it, and a compromised DEK means re-registering the phone (Remove account, sign in again).
+- **A key can be lost.** A row from before encryption gets its key at an offline unlock, and its recovery wrapping only at the next online sign-in. If an admin resets the password before then, or the recovery key cannot be read, the next online sign-in makes a new key (`outcome: "replaced"`). Synced rows come back with the next pull. Unsent rows sealed with the lost key cannot be opened or sent; the sync counts them as `unreadable`.
+- On a shared phone, the incoming user does not see records another user's sync brought until their own first sync, which re-reads their whole scope. Until then those records are missing from their list, search, Visits due and the local duplicate check.
+- Another user's unsent work from before the upgrade stays plaintext until that user unlocks (it is theirs to seal), so a phone's pass is not "everything sealed" until each such user has signed in.
+- A resolution notice on a row sealed for someone else stays theirs: a different user on that phone is not shown it.
+- The opened cache holds every one of the user's records in memory while unlocked, which costs about 1.3 s of decryption for 10,000 records in Node (`client/scripts/measureUnlock.js`). An unlocked app is outside the threat model.
+- Auto-lock unmounts the record screens, so a half-filled form is lost after 15 minutes idle.
+- Ids, areas, form types, short codes, sync states and timestamps stay plaintext. They show how many households a phone holds and when they were visited, but no answers. `authCache` keeps the signed-in user's own phone number and name in the clear, for offline sign-in.
+- `bench/lib/device.js` keeps records in a Map and does not model encryption. Encryption is device-side only and changes nothing on the wire, so E1–E7 still describe the protocol. The bench only had to pass a `RECOVERY_MASTER_KEY` to the server it starts.
+- Tests open Dexie on `fake-indexeddb` (a client devDependency). It rejects Dexie's shared `maxKey` array used twice in one key, which browsers accept, so `client/test/helpers/fakeSetu.js` returns a fresh one each time. Tests only.
 
 ## Working style
 

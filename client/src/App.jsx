@@ -3,8 +3,12 @@ import {
   getCachedUser,
   login,
   logout,
+  prepareUnlockedData,
   removeAccountFromDevice,
+  unlock,
 } from "./auth/authService.js";
+import { hasWebCrypto } from "./crypto/cipher.js";
+import { DEFAULT_AUTO_LOCK_MS, LOCK_EVENT, isUnlocked, watchActivity } from "./crypto/keySession.js";
 import UpdatePrompt from "./components/UpdatePrompt.jsx";
 import LazyScreen from "./components/LazyScreen.jsx";
 import CaptureScreen from "./records/CaptureScreen.jsx";
@@ -25,6 +29,7 @@ const ReviewQueueScreen = lazy(() => import("./reviews/ReviewQueueScreen.jsx"));
 const DuplicateQueueScreen = lazy(() => import("./duplicates/DuplicateQueueScreen.jsx"));
 const ConflictReviewScreen = lazy(() => import("./conflicts/ConflictReviewScreen.jsx"));
 const AdminScreen = lazy(() => import("./admin/AdminScreen.jsx"));
+const AccessLogScreen = lazy(() => import("./admin/AccessLogScreen.jsx"));
 
 // Temporary screen that proves the auth flow works. The real UI replaces it.
 
@@ -63,7 +68,7 @@ function useBrowserOnline() {
   return online;
 }
 
-function LoginForm({ onSubmit, busy }) {
+function LoginForm({ onSubmit, busy, progress }) {
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
 
@@ -104,10 +109,78 @@ function LoginForm({ onSubmit, busy }) {
         />
       </label>
       <button type="submit" disabled={busy}>
-        {busy ? "Signing in…" : "Sign in"}
+        {busy ? progress || "Signing in…" : "Sign in"}
       </button>
     </form>
   );
+}
+
+// No WebCrypto: the page was opened over plain http on a LAN address. Nothing
+// can be stored safely, so nothing is offered — not sign-in, not capture.
+function SecureConnectionRequired() {
+  return (
+    <div>
+      <h2>This app needs a secure connection (HTTPS or localhost).</h2>
+      <p>
+        Setu encrypts every household's answers on this phone, and the browser
+        only allows that over HTTPS. Open Setu from its https:// address. Nothing
+        has been saved here.
+      </p>
+    </div>
+  );
+}
+
+const LOCK_REASONS = {
+  idle: `Setu locked itself after ${Math.round(DEFAULT_AUTO_LOCK_MS / 60_000)} minutes without use.`,
+  restored: "Setu was reopened.",
+};
+
+// A live session whose key is not in memory: after a reload, or the idle
+// auto-lock. Records stay encrypted and sync does not run until the password
+// is entered; nothing here touches the network.
+function UnlockForm({ user, reason, onUnlock, onSignOut, busy, progress }) {
+  const [password, setPassword] = useState("");
+
+  async function handleSubmit(event) {
+    event.preventDefault();
+    await onUnlock(password);
+    setPassword("");
+  }
+
+  return (
+    <form onSubmit={handleSubmit}>
+      <h2>Setu is locked</h2>
+      <p>
+        {LOCK_REASONS[reason] ?? ""} Records on this phone are encrypted, and
+        syncing is paused until you unlock.
+      </p>
+      <p>
+        Signed in as <strong>{user.fullName}</strong> · Phone {user.phone}
+      </p>
+      <label style={styles.label}>
+        Password
+        <input
+          style={styles.field}
+          type="password"
+          autoComplete="current-password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+        />
+      </label>
+      <button type="submit" disabled={busy}>
+        {busy ? progress || "Unlocking…" : "Unlock"}
+      </button>{" "}
+      <button type="button" onClick={onSignOut} disabled={busy}>
+        Sign out
+      </button>
+    </form>
+  );
+}
+
+// "Securing 200 records…" while the first unlock after the upgrade seals what
+// was stored in the clear.
+function progressText(event) {
+  return event?.table === "records" ? `Securing records… ${event.sealed}` : "Securing reviews…";
 }
 
 // One React bundle serves field workers, supervisors and admins, so the role
@@ -153,7 +226,7 @@ function SignedIn({ user, mode, online, onSignOut, onRemove, busy }) {
 
       {CAN_SEE_DASHBOARD.has(user.role) && (
         <LazyScreen title="Dashboard">
-          <DashboardScreen online={online} />
+          <DashboardScreen online={online} isAdmin={CAN_ADMINISTER.has(user.role)} />
         </LazyScreen>
       )}
 
@@ -178,6 +251,14 @@ function SignedIn({ user, mode, online, onSignOut, onRemove, busy }) {
       {CAN_ADMINISTER.has(user.role) && (
         <LazyScreen title="Admin">
           <AdminScreen currentUserId={user.userId} online={online} />
+        </LazyScreen>
+      )}
+
+      {/* Admins only, enforced by /api/admin against the token and the
+          database. Who saw which household's sensitive answers, and why. */}
+      {CAN_ADMINISTER.has(user.role) && (
+        <LazyScreen title="Sensitive data access log">
+          <AccessLogScreen online={online} />
         </LazyScreen>
       )}
 
@@ -212,15 +293,22 @@ export default function App() {
   const online = useBrowserOnline();
   const [restoring, setRestoring] = useState(true);
   const [session, setSession] = useState(null); // { user, mode } | null
+  // Why the key is not in memory, or null when unlocked. A reload always
+  // starts locked: the key lived only in the page that was closed.
+  const [lockReason, setLockReason] = useState(null);
+  const [progress, setProgress] = useState("");
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
+  const secure = hasWebCrypto();
 
   useEffect(() => {
     let cancelled = false;
 
     getCachedUser()
       .then((user) => {
-        if (!cancelled && user) setSession({ user, mode: "restored session" });
+        if (cancelled || !user) return;
+        setSession({ user, mode: "restored session" });
+        if (!isUnlocked()) setLockReason("restored");
       })
       .catch((err) => {
         if (!cancelled) setError(`Could not read local session: ${err.message}`);
@@ -233,6 +321,32 @@ export default function App() {
       cancelled = true;
     };
   }, []);
+
+  // Locked from anywhere — the idle timer, sign-out in this tab — shows the
+  // Unlock screen in place of everything that reads records. Unmounting them
+  // drops the opened rows they held, and stops their sync.
+  useEffect(() => {
+    const onLocked = (event) => setLockReason(event.detail?.reason ?? "idle");
+    window.addEventListener(LOCK_EVENT, onLocked);
+    return () => window.removeEventListener(LOCK_EVENT, onLocked);
+  }, []);
+
+  // Activity pushes the auto-lock back; only while unlocked.
+  const unlocked = session !== null && lockReason === null;
+  useEffect(() => {
+    if (!unlocked) return undefined;
+    return watchActivity(window, document);
+  }, [unlocked]);
+
+  // Seal what is still plaintext and warm the cache, before anything reads.
+  async function prepare() {
+    setProgress("Opening records…");
+    try {
+      await prepareUnlockedData((event) => setProgress(progressText(event)));
+    } finally {
+      setProgress("");
+    }
+  }
 
   // Runs an auth action with the busy flag set and the error shown on failure.
   async function run(action) {
@@ -250,7 +364,9 @@ export default function App() {
   const handleLogin = (phone, password) =>
     run(async () => {
       const result = await login(phone, password);
+      await prepare();
       setSession(result);
+      setLockReason(null);
       // An online sign-in is a moment the server is reachable, so the forms
       // come down now rather than at the first sync. Not awaited: signing in
       // must not wait on it, and capture already works with whatever forms the
@@ -264,10 +380,19 @@ export default function App() {
       }
     });
 
+  const handleUnlock = (password) =>
+    run(async () => {
+      const user = await unlock(password);
+      await prepare();
+      setSession((current) => ({ ...current, user }));
+      setLockReason(null);
+    });
+
   const handleSignOut = () =>
     run(async () => {
       await logout();
       setSession(null);
+      setLockReason(null);
     });
 
   // No window.confirm here any more. RemoveAccountPanel owns the confirmation,
@@ -278,6 +403,7 @@ export default function App() {
     run(async () => {
       await removeAccountFromDevice();
       setSession(null);
+      setLockReason(null);
     });
 
   return (
@@ -291,8 +417,19 @@ export default function App() {
 
       {error && <p style={styles.error}>{error}</p>}
 
-      {restoring ? (
+      {!secure ? (
+        <SecureConnectionRequired />
+      ) : restoring ? (
         <p>Loading…</p>
+      ) : session && lockReason !== null ? (
+        <UnlockForm
+          user={session.user}
+          reason={lockReason}
+          onUnlock={handleUnlock}
+          onSignOut={handleSignOut}
+          busy={busy}
+          progress={progress}
+        />
       ) : session ? (
         <SignedIn
           user={session.user}
@@ -303,7 +440,7 @@ export default function App() {
           busy={busy}
         />
       ) : (
-        <LoginForm onSubmit={handleLogin} busy={busy} />
+        <LoginForm onSubmit={handleLogin} busy={busy} progress={progress} />
       )}
 
       <UpdatePrompt />

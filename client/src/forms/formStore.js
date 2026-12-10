@@ -19,6 +19,17 @@ function storedMatchFields(matchFields) {
   };
 }
 
+// { required, statement }. A version from before consent existed asks nothing.
+// The statement is kept exactly as the server sent it: it is what the worker
+// reads out, and the phone hashes these very characters for the record's
+// consent block (consent/consentRules.js), which the server compares with its
+// own hash of the same text.
+function storedConsent(consent) {
+  const required = consent?.required === true;
+  const statement = typeof consent?.statement === "string" ? consent.statement : null;
+  return { required: required && statement !== null && statement !== "", statement };
+}
+
 /** Every published definition this device holds for one organisation. */
 export async function loadCatalog(organizationId) {
   if (!organizationId) return [];
@@ -53,6 +64,11 @@ export async function replaceCatalog(organizationId, forms) {
     // same: not indexed, and a row from before it was sent has none, so its
     // records are simply not matched until the next refresh.
     matchFields: storedMatchFields(form.matchFields),
+    // Whether a new record on this version asks the household first, and what
+    // the worker reads out. Not indexed either. A row stored before this was
+    // sent asks nothing until the next refresh; see the deploy order in
+    // CLAUDE.md for why consent-required versions wait for the new client.
+    consent: storedConsent(form.consent),
     publishedAt: form.publishedAt ?? null,
   }));
 

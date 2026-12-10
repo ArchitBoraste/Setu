@@ -4,8 +4,9 @@ import { seedDemoData } from "./demoData.js";
 // `npm run demo:reset`: back to a clean demo between rehearsals.
 //
 // Deletes every collected record, every conflict, every review, every
-// duplicate flag and match key, every registered install (and with it its
-// short-code prefix) and every refresh token — in every organisation in this
+// duplicate flag and match key, every consent event, every sensitive-access log
+// entry, every registered install (and with it its short-code prefix) and
+// every refresh token — in every organisation in this
 // database, not only the demo one — and then runs
 // the seed. Users, organisations, areas and form definitions are kept (the seed
 // makes sure the demo ones are right, and that household_survey version 1 is
@@ -37,6 +38,11 @@ async function main() {
     // Flags and match keys reference records with RESTRICT foreign keys too.
     const [flags] = await conn.query(`DELETE FROM duplicate_flags`);
     await conn.query(`DELETE FROM record_match_keys`);
+    // Consent events and the access log name records with RESTRICT foreign
+    // keys as well. The access log is an audit trail, and it goes only because
+    // every record it could name is going too.
+    const [consentEvents] = await conn.query(`DELETE FROM consent_events`);
+    const [accessLog] = await conn.query(`DELETE FROM sensitive_access_log`);
     const [records] = await conn.query(`DELETE FROM records`);
     // Every browser used in the demo is reset afterwards, so every install id
     // is new and every prefix can go. A browser that was not reset registers
@@ -53,7 +59,8 @@ async function main() {
     console.log(
       `Wiped database "${process.env.DB_NAME}": ${records.affectedRows} records, ` +
         `${conflicts.affectedRows} conflicts, ${reviews.affectedRows} reviews, ` +
-        `${flags.affectedRows} duplicate flags, ${devices.affectedRows} devices, ` +
+        `${flags.affectedRows} duplicate flags, ${consentEvents.affectedRows} consent events, ` +
+        `${accessLog.affectedRows} access log entries, ${devices.affectedRows} devices, ` +
         `${tokens.affectedRows} refresh tokens.`
     );
     for (const line of lines) console.log(line);

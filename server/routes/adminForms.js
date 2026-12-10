@@ -50,6 +50,8 @@ const DEFINITION_COLUMNS = `
   d.match_name_field     AS matchNameField,
   d.match_phone_field    AS matchPhoneField,
   d.match_location_field AS matchLocationField,
+  d.requires_consent  AS requiresConsent,
+  d.consent_statement AS consentStatement,
   d.status,
   u.full_name AS createdByName,
   DATE_FORMAT(d.created_at, '${SERVER_TIME_FORMAT}') AS createdAt,
@@ -71,6 +73,11 @@ function toView(row) {
       name: row.matchNameField ?? null,
       phone: row.matchPhoneField ?? null,
       location: row.matchLocationField ?? null,
+    },
+    // TINYINT(1) arrives as 1/0. The API speaks booleans.
+    consent: {
+      required: row.requiresConsent === 1,
+      statement: row.consentStatement ?? null,
     },
     status: row.status,
     // NULL for the version that was built into the app before.
@@ -208,12 +215,16 @@ router.post(
         // latest version means, and a new version that silently dropped it
         // would empty every worker's "Visits due" list on its first sync. The
         // duplicate check fields likewise: dropping them would stop new
-        // records being matched without anyone choosing that.
+        // records being matched without anyone choosing that. And consent:
+        // a new version that quietly stopped asking would be a decision
+        // nobody took. (Sensitive flags travel inside the fields.)
         const [[source]] = await conn.query(
           `SELECT title, follow_up_field AS followUpField,
                   match_name_field     AS matchNameField,
                   match_phone_field    AS matchPhoneField,
-                  match_location_field AS matchLocationField
+                  match_location_field AS matchLocationField,
+                  requires_consent     AS requiresConsent,
+                  consent_statement    AS consentStatement
              FROM form_definitions
             WHERE organization_id = ? AND form_type = ? AND version = ?`,
           [organizationId, formType, latest.version]
@@ -224,8 +235,8 @@ router.post(
           `INSERT INTO form_definitions
              (id, organization_id, form_type, version, title, fields, follow_up_field,
               match_name_field, match_phone_field, match_location_field,
-              status, created_by)
-           VALUES (?, ?, ?, ?, ?, CAST(? AS JSON), ?, ?, ?, ?, 'draft', ?)`,
+              requires_consent, consent_statement, status, created_by)
+           VALUES (?, ?, ?, ?, ?, CAST(? AS JSON), ?, ?, ?, ?, ?, ?, 'draft', ?)`,
           [
             id,
             organizationId,
@@ -237,6 +248,8 @@ router.post(
             source.matchNameField ?? null,
             source.matchPhoneField ?? null,
             source.matchLocationField ?? null,
+            source.requiresConsent === 1 ? 1 : 0,
+            source.consentStatement ?? null,
             req.user.id,
           ]
         );
@@ -251,8 +264,8 @@ router.post(
   })
 );
 
-// Edit a draft: its title, the whole field list and the follow-up date,
-// replaced together — the follow-up date names one of those fields, so the two
+// Edit a draft: its title, the whole field list, the follow-up date, the
+// duplicate check fields and the consent settings, replaced together — the follow-up date names one of those fields, so the two
 // are only ever judged as a pair.
 //
 // Every rule publish applies is applied here too, key stability included, so
@@ -302,10 +315,12 @@ router.put(
       }
 
       const match = checked.value.matchFields;
+      const consent = checked.value.consent;
       await conn.query(
         `UPDATE form_definitions
             SET title = ?, fields = CAST(? AS JSON), follow_up_field = ?,
-                match_name_field = ?, match_phone_field = ?, match_location_field = ?
+                match_name_field = ?, match_phone_field = ?, match_location_field = ?,
+                requires_consent = ?, consent_statement = ?
           WHERE id = ? AND status = 'draft'`,
         [
           checked.value.title,
@@ -314,6 +329,8 @@ router.put(
           match.name,
           match.phone,
           match.location,
+          consent.required ? 1 : 0,
+          consent.statement,
           id,
         ]
       );
@@ -379,6 +396,8 @@ router.post(
                   match_name_field     AS matchNameField,
                   match_phone_field    AS matchPhoneField,
                   match_location_field AS matchLocationField,
+                  requires_consent     AS requiresConsent,
+                  consent_statement    AS consentStatement,
                   status
              FROM form_definitions
             WHERE id = ? AND organization_id = ?
@@ -398,6 +417,10 @@ router.post(
               phone: draft.matchPhoneField,
               location: draft.matchLocationField,
             },
+            consent: {
+              required: draft.requiresConsent === 1,
+              statement: draft.consentStatement,
+            },
           },
           published,
         });
@@ -416,7 +439,8 @@ router.post(
           `UPDATE form_definitions
               SET status = 'published', version = ?, title = ?, fields = CAST(? AS JSON),
                   follow_up_field = ?, match_name_field = ?, match_phone_field = ?,
-                  match_location_field = ?, published_at = NOW(3)
+                  match_location_field = ?, requires_consent = ?, consent_statement = ?,
+                  published_at = NOW(3)
             WHERE id = ? AND status = 'draft'`,
           [
             plan.value.version,
@@ -426,6 +450,8 @@ router.post(
             plan.value.matchFields.name,
             plan.value.matchFields.phone,
             plan.value.matchFields.location,
+            plan.value.consent.required ? 1 : 0,
+            plan.value.consent.statement,
             id,
           ]
         );

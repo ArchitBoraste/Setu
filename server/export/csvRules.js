@@ -19,6 +19,12 @@
 //   one thing all the way down even when the records span versions.
 
 import { isoInZone } from "../utils/zonedTime.js";
+import {
+  MASKED_HEADER_SUFFIX,
+  MASK_KIND,
+  maskLocationPart,
+  maskValue,
+} from "../masking/maskRules.js";
 
 export const CSV_BOM = "﻿";
 export const CSV_EOL = "\r\n";
@@ -136,12 +142,22 @@ const LOCATION_PARTS = [
  * every cell in it would be empty, and with them it is the only way to tell a
  * tombstone from a live row.
  *
+ * SENSITIVE FIELDS ARE MASKED unless `sensitive` is null. A masked column's
+ * header ends " (masked)", so nobody reads "•••3210" as a broken number, and
+ * its cells are written as maskValue writes them (masking/maskRules.js): the
+ * same masks every supervisor screen shows. A masked non-location column is
+ * typed "text", so the Excel writer never tries to read "2026-••-••" as a
+ * date. A location keeps its three columns, latitude and longitude rounded to
+ * two decimals and accuracy empty. Only the admin's logged sensitive export
+ * passes sensitive: null.
+ *
  * @param {Array<{ version, fields }>} definitions  every published version of one form
- * @param {{ includeDeleted?: boolean }} options
+ * @param {{ includeDeleted?: boolean, sensitive?: Map|null }} options
+ *        sensitive: key -> mask kind (masking/maskRules.js), the fields to mask
  * @returns {Array<{ header, source: "meta", name } |
- *                 { header, source: "field", key, type, part? }>}
+ *                 { header, source: "field", key, type, part?, maskKind? }>}
  */
-export function buildColumns(definitions, { includeDeleted = false } = {}) {
+export function buildColumns(definitions, { includeDeleted = false, sensitive = null } = {}) {
   const columns = [
     ...META_COLUMNS,
     ...(includeDeleted ? [DELETED_COLUMN] : []),
@@ -157,16 +173,22 @@ export function buildColumns(definitions, { includeDeleted = false } = {}) {
       if (!field || typeof field.key !== "string" || seen.has(field.key)) continue;
       seen.add(field.key);
 
+      const maskKind = sensitive?.get(field.key) ?? null;
+      const masked = maskKind === null ? "" : MASKED_HEADER_SUFFIX;
+
       if (field.type === "location") {
         for (const { part, suffix } of LOCATION_PARTS) {
           columns.push({
-            header: `${field.label} ${suffix}`,
+            header: `${field.label} ${suffix}${masked}`,
             source: "field",
             key: field.key,
             type: field.type,
             part,
+            ...(maskKind === null ? {} : { maskKind: MASK_KIND.LOCATION }),
           });
         }
+      } else if (maskKind !== null) {
+        columns.push({ header: `${field.label}${masked}`, source: "field", key: field.key, type: "text", maskKind });
       } else {
         columns.push({ header: field.label, source: "field", key: field.key, type: field.type });
       }
@@ -193,6 +215,12 @@ export function headerRow(columns) {
 function fieldCell(column, payload) {
   const value = payload?.[column.key];
   if (value === null || value === undefined) return null;
+
+  if (column.maskKind) {
+    return column.maskKind === MASK_KIND.LOCATION
+      ? maskLocationPart(column.part, value)
+      : maskValue(column.maskKind, value);
+  }
 
   switch (column.type) {
     case "yesno":

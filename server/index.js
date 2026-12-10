@@ -11,6 +11,7 @@ import duplicateRoutes from "./routes/duplicates.js";
 import dashboardRoutes from "./routes/dashboard.js";
 import exportRoutes from "./routes/export.js";
 import { recordReviewRoutes, reviewQueueRoutes } from "./routes/reviews.js";
+import recordPrivacyRoutes from "./routes/recordPrivacy.js";
 
 // Last-resort visibility. `node --watch` clears the terminal when it restarts
 // a crashed process, so without these a fatal error can scroll away before it
@@ -99,6 +100,11 @@ app.use("/api/export", exportRoutes);
 // applies its own checks (see routes/reviews.js). A review never writes to
 // records. Workers learn of decisions through GET /api/sync/reviews.
 app.use("/api/records", recordReviewRoutes);
+// Revealing one masked answer, and withdrawing a household's consent (which
+// erases its record). Online-only, supervisors and admins, re-checked in the
+// database per request; each route applies its own checks, like the review
+// routes sharing this prefix (see routes/recordPrivacy.js).
+app.use("/api/records", recordPrivacyRoutes);
 app.use("/api/reviews", reviewQueueRoutes);
 // Possible duplicate households: the supervisor's queue, dismiss and remove.
 // Online-only, supervisors and admins, re-checked in the database per request.

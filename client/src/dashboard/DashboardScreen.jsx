@@ -1,6 +1,7 @@
 import { Component, Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { ApiError, NetworkError, NotAuthenticatedError } from "../lib/api.js";
-import { downloadRecords, getDashboard } from "./dashboardService.js";
+import { downloadRecords, downloadSensitiveRecords, getDashboard } from "./dashboardService.js";
+import { ACCESS_REASON, checkAccessReason } from "../masking/maskRules.js";
 import { barPercent, formatAge, zonedShort } from "./dashboardFormat.js";
 
 // The charts, filters and printable report: Chart.js and everything drawn
@@ -258,11 +259,13 @@ function FormUsageTable({ formUsage }) {
   );
 }
 
-function ExportPanel({ forms }) {
+function ExportPanel({ forms, isAdmin }) {
   const [chosen, setFormType] = useState(forms[0]?.formType ?? "");
   const [includeDeleted, setIncludeDeleted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState(null); // { tone, text } | null
+  // The admin's reason for an unmasked export, kept in the access log.
+  const [reason, setReason] = useState("");
 
   if (forms.length === 0) return <p style={styles.muted}>No published forms to export.</p>;
 
@@ -276,6 +279,27 @@ function ExportPanel({ forms }) {
     try {
       const { filename, bytes } = await downloadRecords(formType, { includeDeleted, format });
       setNotice({ tone: "ok", text: `Saved ${filename} (${Math.max(1, Math.round(bytes / 1024))} KB).` });
+    } catch (error) {
+      setNotice({ tone: "warn", text: describe(error) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSensitiveDownload(format) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const { filename, bytes } = await downloadSensitiveRecords(formType, {
+        includeDeleted,
+        format,
+        reason: reason.trim(),
+      });
+      setReason("");
+      setNotice({
+        tone: "ok",
+        text: `Saved ${filename} (${Math.max(1, Math.round(bytes / 1024))} KB), with sensitive answers in full. This export is in the access log.`,
+      });
     } catch (error) {
       setNotice({ tone: "warn", text: describe(error) });
     } finally {
@@ -313,9 +337,39 @@ function ExportPanel({ forms }) {
       </div>
       <p style={styles.muted}>
         Every version of {forms.find((f) => f.formType === formType)?.title ?? "the form"}, one
-        column per question; the Excel file adds a Summary sheet. Either file holds
-        households&rsquo; answers: keep it where only the people who need it can open it.
+        column per question; the Excel file adds a Summary sheet. Answers marked sensitive are
+        masked, and their column headers say &ldquo;(masked)&rdquo;. Records whose household
+        withdrew consent are never included. Either file holds households&rsquo; answers: keep
+        it where only the people who need it can open it.
       </p>
+      {/* Drawn for admins only; /api/export/sensitive refuses everyone else
+          against the token and the database, whatever is drawn here. */}
+      {isAdmin && (
+        <div style={styles.row}>
+          <label style={{ fontSize: 14, flex: "1 1 18rem" }}>
+            Export with sensitive fields — reason ({ACCESS_REASON.min}–{ACCESS_REASON.max}{" "}
+            characters, kept in the access log){" "}
+            <input
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              disabled={busy}
+              style={{ width: "100%" }}
+            />
+          </label>
+          <button
+            onClick={() => handleSensitiveDownload("csv")}
+            disabled={busy || !formType || checkAccessReason(reason) !== null}
+          >
+            Sensitive CSV
+          </button>
+          <button
+            onClick={() => handleSensitiveDownload("xlsx")}
+            disabled={busy || !formType || checkAccessReason(reason) !== null}
+          >
+            Sensitive Excel
+          </button>
+        </div>
+      )}
       {notice && (
         <p role={notice.tone === "warn" ? "alert" : "status"} style={styles.notice(notice.tone)}>
           {notice.text}
@@ -360,7 +414,7 @@ class ChartsBoundary extends Component {
  * from an hour ago drawn as if it were now is the one thing this screen must
  * not do.
  */
-function DashboardPanels() {
+function DashboardPanels({ isAdmin }) {
   const [data, setData] = useState(null);
   const [loadError, setLoadError] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -447,12 +501,12 @@ function DashboardPanels() {
       <FormUsageTable formUsage={data.formUsage} />
 
       <h3>Export</h3>
-      <ExportPanel forms={data.forms} />
+      <ExportPanel forms={data.forms} isAdmin={isAdmin} />
     </>
   );
 }
 
-export default function DashboardScreen({ online }) {
+export default function DashboardScreen({ online, isAdmin = false }) {
   return (
     <div style={styles.section}>
       <h2>Dashboard</h2>
@@ -465,7 +519,11 @@ export default function DashboardScreen({ online }) {
       {/* navigator.onLine is trusted only in this direction: "offline" means no
           network interface at all. "Online" proves nothing, which is why the
           panels also say so when a request cannot reach the server. */}
-      {online ? <DashboardPanels /> : <p style={styles.notice("warn")}>{OFFLINE_MESSAGE}</p>}
+      {online ? (
+        <DashboardPanels isAdmin={isAdmin} />
+      ) : (
+        <p style={styles.notice("warn")}>{OFFLINE_MESSAGE}</p>
+      )}
     </div>
   );
 }

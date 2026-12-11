@@ -549,3 +549,29 @@ CREATE TABLE attachments (
   CONSTRAINT chk_attachments_completed
     CHECK ((status = 'complete') = (completed_at IS NOT NULL))
 ) ENGINE=InnoDB;
+
+
+-- Web Push subscriptions, one per install per user and one per endpoint. See
+-- migrations/016_push_subscriptions.sql and push/pushRules.js.
+CREATE TABLE push_subscriptions (
+  id                CHAR(36)      CHARACTER SET ascii NOT NULL,  -- server-generated UUID
+  user_id           CHAR(36)      NOT NULL,
+  organization_id   CHAR(36)      NOT NULL,          -- the user's, from the verified token
+  device_id         CHAR(36)      CHARACTER SET ascii NOT NULL,  -- the install's own UUID
+  endpoint          VARCHAR(1024) CHARACTER SET ascii NOT NULL,
+  endpoint_hash     CHAR(64)      CHARACTER SET ascii NOT NULL,  -- SHA-256 of endpoint, hex
+  p256dh            VARCHAR(128)  CHARACTER SET ascii NOT NULL,  -- browser's P-256 key, base64url
+  auth_secret       VARCHAR(48)   CHARACTER SET ascii NOT NULL,  -- 16-byte auth secret, base64url
+  created_at        DATETIME(3)   NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  last_success_at   DATETIME(3)   NULL,
+  last_sync_at      DATETIME(3)   NULL,
+  stale_notified_at DATETIME(3)   NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_push_subscriptions_endpoint (endpoint_hash),
+  UNIQUE KEY uq_push_subscriptions_user_device (user_id, device_id),
+  KEY idx_push_subscriptions_org (organization_id),
+  CONSTRAINT fk_push_subscriptions_user FOREIGN KEY (user_id)
+    REFERENCES users (id) ON DELETE CASCADE,
+  CONSTRAINT fk_push_subscriptions_org FOREIGN KEY (organization_id)
+    REFERENCES organizations (id) ON DELETE RESTRICT
+) ENGINE=InnoDB;

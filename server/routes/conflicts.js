@@ -14,6 +14,8 @@ import { detectAfterWrites } from "../duplicates/duplicateDetection.js";
 import { sensitiveFieldsOf } from "../masking/maskRules.js";
 import { fillSensitiveAnswers, loadSensitiveFields } from "../masking/sensitiveFields.js";
 import { toConflictView } from "../sync/conflictView.js";
+import { push } from "../push/index.js";
+import { PUSH_KIND } from "../push/pushTemplates.js";
 
 const router = express.Router();
 
@@ -277,7 +279,8 @@ router.post(
         const [[conflict]] = await conn.query(
           `SELECT id, record_id AS recordId, status, form_type AS formType,
                   form_version AS formVersion, payload,
-                  submitted_deleted AS submittedDeleted
+                  submitted_deleted AS submittedDeleted,
+                  submitted_by AS submittedBy
              FROM record_conflicts WHERE id = ? FOR UPDATE`,
           [id]
         );
@@ -411,6 +414,9 @@ router.post(
 
         await conn.commit();
 
+        // The worker whose push raised it, after the commit. A count only.
+        if (conflict.submittedBy !== req.user.id) push.notify([conflict.submittedBy], PUSH_KIND.CONFLICT_RESOLVED);
+
         // Other open conflicts on this record are deliberately left open. Each
         // one is a separate disagreement raised by a separate device about
         // someone's data, and closing them as a side effect would decide them
@@ -450,9 +456,21 @@ router.post(
               deleted: deletedAtWritten !== null,
               payload: JSON.parse(write.payloadText),
             },
-          ]).catch((error) => {
-            console.error(`[conflicts] duplicate detection for ${record.id} failed`, error);
-          });
+          ])
+            .then(({ flagged }) => {
+              if (flagged > 0) {
+                void push.notifyOrganization(
+                  record.organizationId,
+                  ["supervisor", "admin"],
+                  PUSH_KIND.DUPLICATES_FLAGGED,
+                  flagged,
+                  { exceptUserId: req.user.id }
+                );
+              }
+            })
+            .catch((error) => {
+              console.error(`[conflicts] duplicate detection for ${record.id} failed`, error);
+            });
         }
       } catch (error) {
         await conn.rollback();

@@ -2,6 +2,8 @@ import express from "express";
 import crypto from "crypto";
 import { pool } from "../db/index.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
+import { push } from "../push/index.js";
+import { PUSH_KIND } from "../push/pushTemplates.js";
 import { SERVER_TIME_FORMAT } from "../sync/serverTime.js";
 import { isUuid } from "../admin/adminRules.js";
 import {
@@ -460,6 +462,13 @@ router.post(
     } catch (error) {
       if (isDuplicateVersion(error)) return res.status(409).json(VERSION_TAKEN);
       throw error;
+    }
+
+    // Committed (inTransaction rolls back only what it marks). Forms belong
+    // to the organisation, not an area, so every field worker who has turned
+    // notifications on hears of it. Not awaited: never in the admin's way.
+    if (!outcome.rollback && outcome.status === 200) {
+      void push.notifyOrganization(organizationId, ["field_worker"], PUSH_KIND.FORM_PUBLISHED);
     }
 
     res.status(outcome.status).json(outcome.body);

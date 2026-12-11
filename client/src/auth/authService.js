@@ -13,6 +13,7 @@ import {
 import { currentSession, lockSession, startSession } from "../crypto/keySession.js";
 import { openTokens, sealPlaintextRows, sealTokens, warmCache } from "../db/sealed.js";
 import { removeMapPacks } from "../maps/packCache.js";
+import { releasePushSubscription } from "../push/pushService.js";
 
 // Signing in now also unlocks: every path that accepts a password ends with
 // this user's data key (DEK) in memory (crypto/keySession.js), and every path
@@ -396,6 +397,12 @@ export async function logout() {
   // read, and it is deleted below unsent; it expires on its own.
   const refreshToken = await readRefreshTokenQuietly(row);
 
+  // Notifications stop for this phone: the server is asked to forget the
+  // subscription while the tokens still exist (a few seconds at most, and
+  // only if the browser thinks it is online), and the browser's own
+  // subscription is removed whatever the answer. See push/pushService.js.
+  await releasePushSubscription(row.userId).catch(() => {});
+
   // Delete locally first, before touching the network, so a slow or dead
   // connection can never leave tokens behind after sign-out.
   await db.authCache.update(row.userId, {
@@ -438,6 +445,9 @@ async function readRefreshTokenQuietly(row) {
 export async function removeAccountFromDevice() {
   const row = await getAuthRow();
   const refreshToken = row ? await readRefreshTokenQuietly(row) : null;
+
+  // As at sign-out, before everything that could tell the server is gone.
+  if (row) await releasePushSubscription(row.userId).catch(() => {});
 
   await db.transaction("rw", db.tables, () =>
     Promise.all(db.tables.map((table) => table.clear()))

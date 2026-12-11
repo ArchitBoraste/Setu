@@ -23,6 +23,9 @@ import {
   sealReview,
 } from "../db/sealed.js";
 import { LockedError, currentSession, isUnlocked } from "../crypto/keySession.js";
+import { jitteredBackoff } from "./backoff.js";
+import { isQuotaError } from "./syncStatusRules.js";
+import { recordSyncHealth } from "./syncHealth.js";
 import {
   dexieWithdrawnStore,
   isWithdrawnPushResult,
@@ -199,12 +202,10 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// Full jitter, not a plain doubling. A tower coming back brings every phone in a
-// village online in the same second; without jitter they would all retry in
-// lockstep and take the server down exactly when it is needed most.
+// Full jitter between one request's tries; see backoff.js for why. The
+// constants stay here, where bench/lib/clientConstants.js reads them.
 function backoffDelay(attempt) {
-  const ceiling = Math.min(BASE_BACKOFF_MS * 2 ** (attempt - 1), MAX_BACKOFF_MS);
-  return Math.round(ceiling * (0.5 + Math.random() * 0.5));
+  return jitteredBackoff(attempt, { baseMs: BASE_BACKOFF_MS, maxMs: MAX_BACKOFF_MS });
 }
 
 /**
@@ -1478,6 +1479,13 @@ function emptySummary() {
     // the tokens that reach the server are sealed too. Nothing was attempted.
     locked: false,
     transportError: null,
+    // "network" when no answer came back (offline, dead uplink, 502/503/504),
+    // "server" when the server answered with an error. The banner tells the
+    // two apart from the browser's own online flag; see syncStatusRules.js.
+    transportKind: null,
+    // The browser refused to store more (IndexedDB quota). Nothing was lost:
+    // the transaction that hit it rolled back, and unsent rows stay pending.
+    storageFull: false,
     signedOut: false,
     // This user's area or role changed on the server during the sync. The
     // cursor was not moved; the next sync reads the new scope from the start.
@@ -1566,10 +1574,16 @@ async function executeSync() {
       // Out of retries, or offline the whole time. Every row is still pending,
       // which is exactly where it should be.
       summary.transportError = error.message;
+      summary.transportKind = "network";
+    } else if (isQuotaError(error)) {
+      // A full disk is not the server's fault and a retry will not fix it.
+      summary.storageFull = true;
+      console.warn("[sync] storage full", error);
     } else {
       // An ApiError or a bug. Rows stay pending; surface it rather than
       // swallowing it.
       summary.transportError = error.message;
+      summary.transportKind = "server";
       console.error("[sync] push failed", error);
     }
   }
@@ -1594,9 +1608,21 @@ let syncInFlight = null;
  * that was already going.
  */
 export function runSync() {
-  syncInFlight ??= executeSync().finally(() => {
-    syncInFlight = null;
-  });
+  syncInFlight ??= executeSync()
+    .then(async (summary) => {
+      // Kept for the banner, once per run however many callers joined it:
+      // consecutive failures, the last state, the last success by this
+      // phone's clock. Never in the way of the result.
+      try {
+        await recordSyncHealth(summary);
+      } catch (error) {
+        console.warn("[sync] could not record sync health", error);
+      }
+      return summary;
+    })
+    .finally(() => {
+      syncInFlight = null;
+    });
 
   const current = syncInFlight;
   return current.then((summary) => {

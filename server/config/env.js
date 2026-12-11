@@ -12,6 +12,8 @@ import {
   parseUtcOffset,
 } from "../utils/zonedTime.js";
 import { developmentMasterKey, parseMasterKey } from "../auth/recoveryKeys.js";
+import { isValidVapidSubject, parseVapidKeys } from "../push/webPushCrypto.js";
+import { PUSH_RULES } from "../push/pushRules.js";
 
 // fail at boot if something is missing, instead of getting undefined at runtime
 const required = ["DB_HOST", "DB_USER", "DB_NAME", "JWT_SECRET"];
@@ -127,6 +129,31 @@ const attachmentGrantKey = crypto
   .update("setu/v1/photo-reveal-grant-key")
   .digest();
 
+// Web Push (push/pushService.js). All three VAPID values, or push is off and
+// the app works as before: the opt-in says "not available on this server".
+// Set but malformed is an error at boot, like every other value here, because
+// a bad pair would sign tokens every push service rejects, silently.
+const vapidNames = ["VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "VAPID_SUBJECT"];
+const vapidValues = vapidNames.map((name) => process.env[name]?.trim() || "");
+let push = { enabled: false, vapid: null, subject: null };
+if (vapidValues.every(Boolean)) {
+  const [publicKey, privateKey, subject] = vapidValues;
+  const parsed = parseVapidKeys({ publicKey, privateKey });
+  if (parsed.error) {
+    console.error(parsed.error + " Generate a pair with: npm run push:keys --workspace server");
+    process.exit(1);
+  }
+  if (!isValidVapidSubject(subject)) {
+    console.error('VAPID_SUBJECT must be "mailto:someone@example.org" or an https:// URL.');
+    process.exit(1);
+  }
+  push = { enabled: true, vapid: parsed.value, subject: subject.trim() };
+} else if (vapidValues.some(Boolean)) {
+  console.warn(
+    `[push] ${vapidNames.filter((_, i) => !vapidValues[i]).join(", ")} not set: push notifications are off.`
+  );
+}
+
 export const config = {
   port: Number(process.env.PORT) || 5000,
   db: {
@@ -151,5 +178,13 @@ export const config = {
   },
   maps: {
     dir: mapPackDir,
+  },
+  push: {
+    ...push,
+    rules: Object.freeze({
+      ...PUSH_RULES,
+      coalesceMs: Math.round(positiveNumber("PUSH_COALESCE_SECONDS", PUSH_RULES.coalesceMs / 1000) * 1000),
+      staleSyncDays: Math.round(positiveNumber("PUSH_STALE_SYNC_DAYS", PUSH_RULES.staleSyncDays)),
+    }),
   },
 };

@@ -9,7 +9,8 @@
     "seed": "node db/seed.js",
     "demo:reset": "node db/demoReset.js",
     "test": "node --test \"test/**/*.test.js\"",
-    "demo:households": "node db/demoHouseholds.js"
+    "demo:households": "node db/demoHouseholds.js",
+    "push:keys": "node push/generateVapidKeys.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

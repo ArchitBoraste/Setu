@@ -9,6 +9,7 @@ import { SERVER_TIME_FORMAT } from "../sync/serverTime.js";
 import adminFormsRoutes from "./adminForms.js";
 import { bboxFromRow } from "../maps/mapRules.js";
 import accessLogRoutes from "./accessLog.js";
+import { deleteForUser } from "../push/pushStore.js";
 import {
   ADMIN_ERROR,
   isUuid,
@@ -296,6 +297,11 @@ router.patch(
         // there is no moment at which the account is off but a phone can still
         // refresh its way back in.
         const sessionsRevoked = revokeSessions ? await revokeAllSessions(conn, target.id) : 0;
+
+        // A deactivated account gets no more notices on any phone, in the
+        // same transaction. The send path also skips inactive users, for a
+        // notice already queued when this commits.
+        if (changes.isActive === false) await deleteForUser(conn, target.id);
 
         await conn.commit();
 

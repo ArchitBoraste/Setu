@@ -15,6 +15,10 @@ import recordPrivacyRoutes from "./routes/recordPrivacy.js";
 import attachmentRoutes, { attachmentStore } from "./routes/attachments.js";
 import mapRoutes from "./routes/maps.js";
 import { startAttachmentSweeper } from "./attachments/cleanup.js";
+import pushRoutes from "./routes/push.js";
+import { push } from "./push/index.js";
+import { startStaleSyncCheck } from "./push/pushService.js";
+import { config } from "./config/env.js";
 
 // Last-resort visibility. `node --watch` clears the terminal when it restarts
 // a crashed process, so without these a fatal error can scroll away before it
@@ -121,6 +125,9 @@ app.use("/api/attachments", attachmentRoutes);
 // Offline map packs: one PMTiles file per area under MAP_PACK_DIR, scoped
 // like records (a worker gets their own area). See maps/mapRules.js.
 app.use("/api/maps", mapRoutes);
+// Web Push opt-in (push/pushHandlers.js). Off, and harmless, without VAPID
+// keys. Notices are sent from push/pushService.js, never from a request.
+app.use("/api/push", pushRoutes);
 
 // 404 handler — anything not matched above
 app.use((req, res) => {
@@ -149,4 +156,7 @@ app.listen(PORT, () => {
   console.log(`Setu server running on http://localhost:${PORT}`);
   // Uploads nobody finished, deleted after 24 hours (attachments/cleanup.js).
   startAttachmentSweeper({ db: pool, store: attachmentStore });
+  // Installs that have not synced for PUSH_STALE_SYNC_DAYS, told once a spell.
+  startStaleSyncCheck({ push, days: config.push.rules.staleSyncDays });
+  console.log(push.enabled ? "[push] notifications on" : "[push] notifications off (no VAPID keys)");
 });

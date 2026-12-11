@@ -5,6 +5,7 @@ import { requireAuth, requireLiveRole, requireRole } from "../middleware/auth.js
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { SERVER_TIME_FORMAT } from "../sync/serverTime.js";
 import {
+  REVIEW_DECISION,
   currentReview,
   parseReviewStatus,
   planReview,
@@ -18,6 +19,8 @@ import {
 } from "../reviews/reviewSql.js";
 import { loadSensitiveFields } from "../masking/sensitiveFields.js";
 import { toQueueItem, toRecordReviewView } from "../reviews/reviewViews.js";
+import { push } from "../push/index.js";
+import { PUSH_KIND } from "../push/pushTemplates.js";
 
 // The supervisor's review of captured records: approve, or reject with remarks.
 //
@@ -188,6 +191,7 @@ recordReviewRoutes.post(
         // is what keeps two of them from deadlocking.
         const [[record]] = await conn.query(
           `SELECT id, organization_id AS organizationId, version,
+                  created_by AS createdBy, updated_by AS updatedBy,
                   DATE_FORMAT(deleted_at, '${SERVER_TIME_FORMAT}') AS deletedAt
              FROM records WHERE id = ? FOR UPDATE`,
           [id]
@@ -254,6 +258,16 @@ recordReviewRoutes.post(
         );
 
         await conn.commit();
+
+        // After the commit, never inside it: a rolled-back review must not
+        // notify. Who captured the record and who last changed it, not the
+        // reviewer. A count only; push/pushTemplates.js says why.
+        if (review.decision === REVIEW_DECISION.REJECTED) {
+          push.notify(
+            [record.createdBy, record.updatedBy].filter((userId) => userId && userId !== req.user.id),
+            PUSH_KIND.SENT_BACK
+          );
+        }
 
         res.status(201).json({
           id: reviewId,

@@ -55,6 +55,9 @@ async function main() {
     // again at its next sign-in, is given a new prefix and renumbers anything
     // it has not sent.
     const [devices] = await conn.query(`DELETE FROM devices`);
+    // Push subscriptions name those installs. A browser that is reset loses its
+    // subscription too, and one that is not turns notifications on again.
+    const [pushSubs] = await conn.query(`DELETE FROM push_subscriptions`);
     // Every device has to sign in again after a reset. Old sessions would
     // otherwise keep syncing phones whose copies no longer exist here.
     const [tokens] = await conn.query(`DELETE FROM refresh_tokens`);
@@ -72,6 +75,7 @@ async function main() {
         `${conflicts.affectedRows} conflicts, ${reviews.affectedRows} reviews, ` +
         `${flags.affectedRows} duplicate flags, ${consentEvents.affectedRows} consent events, ` +
         `${accessLog.affectedRows} access log entries, ${devices.affectedRows} devices, ` +
+        `${pushSubs.affectedRows} push subscriptions, ` +
         `${tokens.affectedRows} refresh tokens.`
     );
     for (const line of lines) console.log(line);

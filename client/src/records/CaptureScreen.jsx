@@ -1,5 +1,6 @@
 import { lazy, useCallback, useEffect, useRef, useState } from "react";
 import LazyScreen from "../components/LazyScreen.jsx";
+import SyncStatusBanner from "./SyncStatusBanner.jsx";
 import { lookupCode } from "../scan/scanRules.js";
 import { areaNameFor, readAreaDirectory } from "../maps/packCache.js";
 import {
@@ -166,7 +167,9 @@ const REVIEW_BADGE_COLOURS = {
   [REVIEW_BADGE.EDITED]: "#6d28d9",
 };
 
-const LIST_FILTER = { ALL: "all", NEEDS_FIXING: "needs_fixing" };
+// REFUSED is the server's refusal of a push (sync state "rejected"), apart
+// from NEEDS_FIXING, a supervisor's review decision. The sync banner opens it.
+const LIST_FILTER = { ALL: "all", NEEDS_FIXING: "needs_fixing", REFUSED: "refused" };
 
 const styles = {
   section: { marginTop: "2rem", borderTop: "1px solid #ddd", paddingTop: "1rem" },
@@ -1165,7 +1168,7 @@ function formCaption(form) {
     : `Form version ${definition.version}.`;
 }
 
-export default function CaptureScreen() {
+export default function CaptureScreen({ onSignIn = () => {}, openRequest = null }) {
   const [catalog, setCatalog] = useState([]);
   // { definition, values, editingId, builtin, formId } — see freshForm.
   // definition is null only until the first read of the catalog.
@@ -1578,6 +1581,26 @@ export default function CaptureScreen() {
     setListFilter(LIST_FILTER.NEEDS_FIXING);
   };
 
+  const showRefused = () => {
+    setFocusId(null);
+    setTab(TAB.RECORDS);
+    setListFilter(LIST_FILTER.REFUSED);
+    setListScrollRequest((n) => n + 1);
+  };
+
+  // A tapped notification opened the app here (App passes the screen named
+  // in the URL or the service worker's message, after unlock). Adjusted
+  // while rendering, once per request, as React advises for state that
+  // follows a prop.
+  const [handledOpen, setHandledOpen] = useState(null);
+  if (openRequest && openRequest !== handledOpen) {
+    setHandledOpen(openRequest);
+    setFocusId(null);
+    setTab(TAB.RECORDS);
+    setListFilter(openRequest.screen === "needs-fixing" ? LIST_FILTER.NEEDS_FIXING : LIST_FILTER.ALL);
+    setListScrollRequest((n) => n + 1);
+  }
+
   // Worked out on every render from what is already in memory, so it changes
   // the moment a record is saved or a sync lands, and at midnight.
   const due = visitsDue({ records, catalog, user, today });
@@ -1587,10 +1610,11 @@ export default function CaptureScreen() {
 
   // The same: a fix saved offline takes its record off this list at once.
   const toFix = records.filter((record) => needsFixing(record, reviews.get(record.id) ?? null));
+  const refused = records.filter((record) => record.syncState === SYNC_STATE.REJECTED);
   const focused = focusId ? (records.find((record) => record.id === focusId) ?? null) : null;
   const shown = focused
     ? [focused]
-    : (listFilter === LIST_FILTER.NEEDS_FIXING ? toFix : records).filter((record) =>
+    : (listFilter === LIST_FILTER.NEEDS_FIXING ? toFix : listFilter === LIST_FILTER.REFUSED ? refused : records).filter((record) =>
         recordMatchesSearch(record, search, definitionOf(record, catalog))
       );
 
@@ -1637,6 +1661,14 @@ export default function CaptureScreen() {
           <HouseholdCard shortCode={card.shortCode} areaName={card.areaName} onClose={() => setCard(null)} />
         </LazyScreen>
       )}
+
+      <SyncStatusBanner
+        pending={pending}
+        syncing={syncing}
+        onRetry={handleSync}
+        onOpenRejected={showRefused}
+        onSignIn={onSignIn}
+      />
 
       <SyncNotice summary={syncSummary} />
       <SentBackNotice summary={syncSummary} onShow={showNeedsFixing} />
@@ -1766,6 +1798,18 @@ export default function CaptureScreen() {
               Needs fixing
               {toFix.length > 0 && <span style={styles.countBadge(true)}>{toFix.length}</span>}
             </button>
+            {(refused.length > 0 || listFilter === LIST_FILTER.REFUSED) && (
+              <button
+                type="button"
+                style={styles.tab(listFilter === LIST_FILTER.REFUSED)}
+                aria-pressed={listFilter === LIST_FILTER.REFUSED}
+                onClick={() => setListFilter(LIST_FILTER.REFUSED)}
+                aria-label={`Refused by server: ${refused.length}`}
+              >
+                Refused by server
+                <span style={styles.countBadge(true)}>{refused.length}</span>
+              </button>
+            )}
           </div>
 
           {focused && (
@@ -1796,7 +1840,9 @@ export default function CaptureScreen() {
                 ? `No record on this phone matches "${search.trim()}".`
                 : listFilter === LIST_FILTER.NEEDS_FIXING
                   ? "Nothing has been sent back for fixing."
-                  : "Nothing captured yet."}
+                  : listFilter === LIST_FILTER.REFUSED
+                    ? "The server has refused nothing on this phone."
+                    : "Nothing captured yet."}
             </p>
           ) : (
             <ul style={{ listStyle: "none", padding: 0 }}>

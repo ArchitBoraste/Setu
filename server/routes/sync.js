@@ -33,6 +33,9 @@ import { SCOPE_KIND, scopeFor } from "../sync/scopeRules.js";
 import { FORM_TYPE_RE, definitionKey } from "../forms/formRules.js";
 import { SERVER_TIME_FORMAT } from "../sync/serverTime.js";
 import { detectAfterWrites } from "../duplicates/duplicateDetection.js";
+import { push as pushNotices } from "../push/index.js";
+import { recordSync } from "../push/pushStore.js";
+import { PUSH_KIND } from "../push/pushTemplates.js";
 import { validatePayload } from "../forms/formRules.js";
 import { sensitiveFieldsOf } from "../masking/maskRules.js";
 import { loadSensitiveFields } from "../masking/sensitiveFields.js";
@@ -762,13 +765,27 @@ router.post(
       // the device has its answer, on rows already committed, so it can neither
       // alter a result nor add to the time a worker waits for one. A failure is
       // logged and forgotten: the next write to either record looks again.
+      let flagged = 0;
       if (shared.writes.length > 0) {
         try {
-          await detectAfterWrites(conn, shared.writes, definitions);
+          ({ flagged } = await detectAfterWrites(conn, shared.writes, definitions));
         } catch (error) {
           console.error("[sync/push] duplicate detection failed", error);
         }
       }
+
+      // The supervisors' hourly digest: counts only, after everything above
+      // committed and was answered. A no-op with push off, and it never throws.
+      const organizationId = req.user.organizationId;
+      const supervisors = ["supervisor", "admin"];
+      const notice = { exceptUserId: req.user.id };
+      const conflicts = results.filter((result) => result.status === PUSH_STATUS.CONFLICT).length;
+      // Changed households a supervisor has not reviewed: every accepted
+      // write except a deletion, which leaves nothing to review.
+      const changed = shared.writes.filter((write) => !write.deleted).length;
+      if (conflicts > 0) void pushNotices.notifyOrganization(organizationId, supervisors, PUSH_KIND.CONFLICTS_OPEN, conflicts, notice);
+      if (changed > 0) void pushNotices.notifyOrganization(organizationId, supervisors, PUSH_KIND.REVIEWS_WAITING, changed, notice);
+      if (flagged > 0) void pushNotices.notifyOrganization(organizationId, supervisors, PUSH_KIND.DUPLICATES_FLAGGED, flagged, notice);
     } finally {
       conn.release();
     }
@@ -1059,6 +1076,17 @@ router.get(
       hasMore,
       nextCursor: hasMore && last ? { updatedAt: last.updatedAt, id: last.id } : null,
     });
+
+    // The last page of this install's pull: what the daily "no sync for N
+    // days" check reads (push/pushService.js). After the answer, matching no
+    // row for an install that never turned notifications on, and never able
+    // to fail the pull. A re-read without the device id is not recorded; the
+    // next ordinary sync is.
+    if (!hasMore && excludeDeviceId) {
+      recordSync(pool, { userId: req.user.id, deviceId: excludeDeviceId }).catch((error) =>
+        console.error("[sync/pull] could not record the sync time", error)
+      );
+    }
   })
 );
 

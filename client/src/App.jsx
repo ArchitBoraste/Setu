@@ -1,4 +1,4 @@
-import { lazy, useEffect, useState } from "react";
+import { lazy, useCallback, useEffect, useState } from "react";
 import {
   getCachedUser,
   login,
@@ -17,6 +17,9 @@ import { DATABASE_OUTDATED_EVENT } from "./db/index.js";
 import { refreshForms } from "./sync/formSync.js";
 import { registerInstall } from "./sync/deviceRegistration.js";
 import { warmFieldChunks } from "./scan/warmFieldChunks.js";
+import NotificationSettings from "./push/NotificationSettings.jsx";
+import { reconcilePushAfterSignIn } from "./push/pushService.js";
+import { NOTIFICATION_SCREENS, OPEN_PARAM, screenFromSearch } from "./push/pushRules.js";
 
 // Every screen drawn only for supervisors or admins is loaded when first drawn,
 // so none of them is in the app shell every field worker downloads. Each
@@ -206,7 +209,25 @@ const CAN_REVIEW_RECORDS = new Set(["supervisor", "admin"]);
 // meets duplicates only as the advisory prompt when saving a new record.
 const CAN_DECIDE_DUPLICATES = new Set(["supervisor", "admin"]);
 
-function SignedIn({ user, mode, online, onSignOut, onRemove, busy }) {
+// A notification tapped opens the app at one of these, after unlock. The
+// worker's two are inside CaptureScreen; the rest are the sections below.
+const SECTION_ID = {
+  reviews: "setu-screen-reviews",
+  conflicts: "setu-screen-conflicts",
+  duplicates: "setu-screen-duplicates",
+};
+
+function SignedIn({ user, mode, online, onSignOut, onRemove, busy, openRequest, onOpenHandled }) {
+  // After this render has drawn the request (CaptureScreen adjusts its list
+  // while rendering), scroll to a supervisor section if it names one, and
+  // forget the request so the next unlock does not jump there again.
+  useEffect(() => {
+    if (!openRequest) return;
+    const id = SECTION_ID[openRequest.screen];
+    if (id) document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    onOpenHandled();
+  }, [openRequest, onOpenHandled]);
+
   return (
     <div>
       <p>
@@ -223,7 +244,12 @@ function SignedIn({ user, mode, online, onSignOut, onRemove, busy }) {
         Sign out
       </button>
 
-      <CaptureScreen />
+      <NotificationSettings userId={user.userId} online={online} />
+
+      {/* "Sign in" on the sync banner is a sign-out first: an offline
+          session has no tokens to refresh, and signing out keeps every
+          record on the phone. */}
+      <CaptureScreen onSignIn={onSignOut} openRequest={openRequest} />
 
       {CAN_SEE_DASHBOARD.has(user.role) && (
         <LazyScreen title="Dashboard">
@@ -232,21 +258,27 @@ function SignedIn({ user, mode, online, onSignOut, onRemove, busy }) {
       )}
 
       {CAN_REVIEW_RECORDS.has(user.role) && (
-        <LazyScreen title="Reviews">
-          <ReviewQueueScreen online={online} />
-        </LazyScreen>
+        <div id={SECTION_ID.reviews}>
+          <LazyScreen title="Reviews">
+            <ReviewQueueScreen online={online} />
+          </LazyScreen>
+        </div>
       )}
 
       {CAN_DECIDE_DUPLICATES.has(user.role) && (
-        <LazyScreen title="Possible duplicates">
-          <DuplicateQueueScreen online={online} />
-        </LazyScreen>
+        <div id={SECTION_ID.duplicates}>
+          <LazyScreen title="Possible duplicates">
+            <DuplicateQueueScreen online={online} />
+          </LazyScreen>
+        </div>
       )}
 
       {CAN_REVIEW_CONFLICTS.has(user.role) && (
-        <LazyScreen title="Conflicts">
-          <ConflictReviewScreen />
-        </LazyScreen>
+        <div id={SECTION_ID.conflicts}>
+          <LazyScreen title="Conflicts">
+            <ConflictReviewScreen />
+          </LazyScreen>
+        </div>
       )}
 
       {CAN_ADMINISTER.has(user.role) && (
@@ -301,6 +333,35 @@ export default function App() {
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const secure = hasWebCrypto();
+  // The screen a tapped notification asked for: from the URL the service
+  // worker opened (?open=reviews), or from its message to a window already
+  // open. Acted on once the app is unlocked, which it never skips.
+  const [openRequest, setOpenRequest] = useState(() => {
+    const screen = screenFromSearch(window.location.search);
+    return screen ? { screen, at: Date.now() } : null;
+  });
+
+  const clearOpenRequest = useCallback(() => setOpenRequest(null), []);
+
+  // The parameter leaves the address bar at once, so a reload does not jump
+  // there again. Only a screen name was ever in it.
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has(OPEN_PARAM)) return;
+    url.searchParams.delete(OPEN_PARAM);
+    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+  }, []);
+
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return undefined;
+    const onMessage = (event) => {
+      if (event.data?.type === "setu:open" && NOTIFICATION_SCREENS.includes(event.data.screen)) {
+        setOpenRequest({ screen: event.data.screen, at: Date.now() });
+      }
+    };
+    navigator.serviceWorker.addEventListener("message", onMessage);
+    return () => navigator.serviceWorker.removeEventListener("message", onMessage);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -382,6 +443,9 @@ export default function App() {
         // QR detector) the decoder, so they open offline from the first time
         // a worker needs them. Not the map: that is opened once online.
         void warmFieldChunks(result.user);
+        // A push subscription the browser still holds: this user's again, or
+        // removed. Never asks for permission. See push/pushService.js.
+        void reconcilePushAfterSignIn(result.user.userId).catch(() => {});
       }
     });
 
@@ -447,6 +511,8 @@ export default function App() {
           onSignOut={handleSignOut}
           onRemove={handleRemove}
           busy={busy}
+          openRequest={openRequest}
+          onOpenHandled={clearOpenRequest}
         />
       ) : (
         <LoginForm onSubmit={handleLogin} busy={busy} progress={progress} />

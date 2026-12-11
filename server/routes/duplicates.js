@@ -17,6 +17,8 @@ import { detectAfterWrites } from "../duplicates/duplicateDetection.js";
 import { loadSensitiveFields } from "../masking/sensitiveFields.js";
 import { toQueueItem } from "../duplicates/duplicateViews.js";
 import { attachmentStore } from "./attachments.js";
+import { push } from "../push/index.js";
+import { PUSH_KIND } from "../push/pushTemplates.js";
 
 // Possible duplicate households: the supervisor's queue and its two decisions.
 //
@@ -222,6 +224,7 @@ const LOCKED_RECORD_COLUMNS = `
   form_version    AS formVersion,
   payload,
   version,
+  created_by      AS createdBy,
   DATE_FORMAT(deleted_at, '${SERVER_TIME_FORMAT}') AS deletedAt`;
 
 router.post(
@@ -354,6 +357,9 @@ router.post(
         await attachmentStore.deleteRecordFiles(removeRecord.organizationId, removeRecord.id);
 
         await conn.commit();
+        // Whoever captured the removed household, after the commit. A count
+        // only: which record is for the app to show, unlocked.
+        if (removeRecord.createdBy !== req.user.id) push.notify([removeRecord.createdBy], PUSH_KIND.DUPLICATE_REMOVED);
         res.json({
           id,
           status: FLAG_STATUS.RESOLVED,

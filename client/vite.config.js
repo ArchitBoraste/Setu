@@ -261,6 +261,12 @@ const pwa = VitePWA({
     navigateFallbackDenylist: [API_ROUTE],
 
     runtimeCaching: RUNTIME_CACHING,
+
+    // The Web Push handlers (public/push-sw.js): show a notice, and open the
+    // app at a screen when it is tapped. A classic script, as the generated
+    // worker is. It never fetches and never caches; /api stays NetworkOnly
+    // above. Tested in client/test/pushSw.test.js.
+    importScripts: ["push-sw.js"],
   },
 
   devOptions: {

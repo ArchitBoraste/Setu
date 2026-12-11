@@ -3,6 +3,7 @@ import { ApiError, NetworkError, NotAuthenticatedError } from "../lib/api.js";
 import { downloadRecords, downloadSensitiveRecords, getDashboard } from "./dashboardService.js";
 import { ACCESS_REASON, checkAccessReason } from "../masking/maskRules.js";
 import { barPercent, formatAge, zonedShort } from "./dashboardFormat.js";
+import { Icon, PageHeader, StateMessage } from "../console/ConsoleUi.jsx";
 
 // The charts, filters and printable report: Chart.js and everything drawn
 // with it, loaded only when a supervisor's dashboard is on screen and online.
@@ -11,11 +12,10 @@ import { barPercent, formatAge, zonedShort } from "./dashboardFormat.js";
 // is all the field worker's app shell carries of it.
 const AnalyticsSection = lazy(() => import("./reporting/reporting.jsx"));
 
-// Temporary dashboard screen, matching the rest of the app: minimal inline
-// styling, plain tables and CSS bars. The Chart.js charts and the printable
-// report live in ./reporting and are loaded lazily, so none of that library is
-// in the bundle every field worker downloads. A teammate builds the real UI
-// later.
+// The dashboard: counts, charts, tables and exports in console cards
+// (styles/console.css). The Chart.js charts and the printable report live in
+// ./reporting and are loaded lazily, so none of that library is in the bundle
+// every field worker downloads.
 //
 // Drawn for supervisors and admins — a choice about what to RENDER. What keeps
 // anyone else out is the server: /api/dashboard and /api/export check the role
@@ -23,60 +23,6 @@ const AnalyticsSection = lazy(() => import("./reporting/reporting.jsx"));
 // holds it.
 
 const OFFLINE_MESSAGE = "Dashboard needs an internet connection.";
-
-const styles = {
-  section: { marginTop: "2rem", borderTop: "1px solid #ddd", paddingTop: "1rem" },
-  muted: { color: "#666", fontSize: 14 },
-  row: { display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap", margin: "0.5rem 0" },
-  notice: (tone) => ({
-    padding: "0.5rem 0.75rem",
-    borderRadius: 4,
-    fontSize: 14,
-    border: `1px solid ${tone === "warn" ? "#b45309" : "#15803d"}`,
-    background: tone === "warn" ? "#fffbeb" : "#f0fdf4",
-    color: "#111",
-  }),
-  tiles: { display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: "0.5rem", margin: "0.75rem 0" },
-  tile: { border: "1px solid var(--border, #ddd)", borderRadius: 4, padding: "0.5rem 0.75rem" },
-  tileValue: { fontSize: 24, fontWeight: 600, color: "var(--text-h, #111)", lineHeight: 1.2 },
-  tileLabel: { fontSize: 13 },
-  // Tables scroll sideways inside their own box: the page is phone-width, and
-  // a wide table must not drag the whole screen with it.
-  scroll: { overflowX: "auto", margin: "0.25rem 0 1rem" },
-  table: { borderCollapse: "collapse", fontSize: 13, width: "100%" },
-  th: {
-    textAlign: "left",
-    padding: "0.3rem 0.5rem",
-    borderBottom: "1px solid var(--border, #ddd)",
-    whiteSpace: "nowrap",
-    fontWeight: 600,
-  },
-  // Left-aligned explicitly: the app's root centres text, which reads fine in
-  // a paragraph and makes a column of names impossible to scan.
-  td: {
-    textAlign: "left",
-    padding: "0.3rem 0.5rem",
-    borderBottom: "1px solid var(--border, #eee)",
-    whiteSpace: "nowrap",
-  },
-  num: { textAlign: "right", fontVariantNumeric: "tabular-nums" },
-  barTrack: { height: 6, background: "rgba(127,127,127,0.15)", borderRadius: 3, marginTop: 3, minWidth: 60 },
-  bar: (percent, colour) => ({
-    width: `${percent}%`,
-    height: "100%",
-    background: colour,
-    borderRadius: 3,
-  }),
-  stack: { display: "flex", height: 6, borderRadius: 3, overflow: "hidden", marginTop: 3, minWidth: 60, background: "rgba(127,127,127,0.15)" },
-};
-
-// Explicit colours, readable on either colour scheme.
-const COLOUR = {
-  households: "#0f766e",
-  overdue: "#b91c1c",
-  today: "#d97706",
-  next7Days: "#2563eb",
-};
 
 function describe(error) {
   if (error instanceof NetworkError) return `${OFFLINE_MESSAGE} ${error.message}.`;
@@ -89,12 +35,25 @@ function describe(error) {
   return error.message;
 }
 
-function Tile({ value, label, note }) {
+function DashboardHeader({ actions }) {
   return (
-    <div style={styles.tile}>
-      <div style={styles.tileValue}>{value}</div>
-      <div style={styles.tileLabel}>{label}</div>
-      {note && <div style={styles.muted}>{note}</div>}
+    <PageHeader
+      title="Dashboard"
+      onlineOnly
+      // Said up front, like Admin and Conflicts: one of the places in the app
+      // that do not work offline.
+      description="How field work stands across the organisation, read from the server, so this needs a connection."
+      actions={actions}
+    />
+  );
+}
+
+function Kpi({ value, label, note, tone }) {
+  return (
+    <div className={tone ? `kpi kpi--${tone}` : "kpi"}>
+      <span className="kpi__label">{label}</span>
+      <span className="kpi__value">{value}</span>
+      {note && <span className="kpi__note">{note}</span>}
     </div>
   );
 }
@@ -103,37 +62,39 @@ function Totals({ data }) {
   const { totals, conflicts, duplicates, windowDays } = data;
   const oldest = formatAge(conflicts.oldestOpenAgeSeconds);
   return (
-    <div style={styles.tiles}>
-      <Tile value={totals.households} label="Households" />
-      <Tile value={totals.createdLast7Days} label={`New in the last ${windowDays} days`} />
-      <Tile value={totals.changedLast7Days} label={`Changed in the last ${windowDays} days`} />
-      <Tile
+    <section className="kpi-grid" aria-label="Totals">
+      <Kpi value={totals.households} label="Households" tone="accent" />
+      <Kpi value={totals.createdLast7Days} label={`New in the last ${windowDays} days`} />
+      <Kpi value={totals.changedLast7Days} label={`Changed in the last ${windowDays} days`} />
+      <Kpi
         value={conflicts.open}
         label="Open conflicts"
         note={oldest ? `oldest waiting ${oldest}` : null}
+        tone="conflict"
       />
       {/* Pairs waiting under Possible duplicates: the same count as that
           list's Open tab. Absent from a server older than duplicate checks. */}
-      {duplicates && <Tile value={duplicates.open} label="Possible duplicates" />}
-      <Tile value={totals.visits.overdue} label="Visits overdue" />
-      <Tile value={totals.visits.today} label="Visits due today" />
+      {duplicates && <Kpi value={duplicates.open} label="Possible duplicates" tone="duplicate" />}
+      <Kpi value={totals.visits.overdue} label="Visits overdue" tone="rejected" />
+      <Kpi value={totals.visits.today} label="Visits due today" tone="pending" />
       {/* Of the live records, by the review of their CURRENT version: a record
           edited since its last review is awaiting review again. */}
       {totals.reviews && (
         <>
-          <Tile value={totals.reviews.pending} label="Awaiting review" />
-          <Tile value={totals.reviews.rejected} label="Sent back for fixing" />
-          <Tile value={totals.reviews.approved} label="Approved" />
+          <Kpi value={totals.reviews.pending} label="Awaiting review" tone="pending" />
+          <Kpi value={totals.reviews.rejected} label="Sent back for fixing" tone="rejected" />
+          <Kpi value={totals.reviews.approved} label="Approved" tone="approved" />
         </>
       )}
-    </div>
+    </section>
   );
 }
 
-function Bar({ value, max, colour }) {
+// The bar's length is data, so it is the one inline style here.
+function Bar({ value, max }) {
   return (
-    <div style={styles.barTrack} aria-hidden="true">
-      <div style={styles.bar(barPercent(value, max), colour)} />
+    <div className="bar-track" aria-hidden="true">
+      <div className="bar bar--households" style={{ width: `${barPercent(value, max)}%` }} />
     </div>
   );
 }
@@ -142,11 +103,26 @@ function Bar({ value, max, colour }) {
 // the bar's length says how much is due and its colours say how urgent.
 function VisitsBar({ visits, max }) {
   return (
-    <div style={styles.stack} aria-hidden="true">
+    <div className="bar-track" aria-hidden="true">
       {["overdue", "today", "next7Days"].map((group) => (
-        <div key={group} style={styles.bar(barPercent(visits[group], max), COLOUR[group])} />
+        <div key={group} className={`bar bar--${group}`} style={{ width: `${barPercent(visits[group], max)}%` }} />
       ))}
     </div>
+  );
+}
+
+/** A table in a card: a heading, an optional line under it, and the rows. */
+function TableCard({ title, subtitle, children }) {
+  return (
+    <section className="card">
+      <div className="card__header">
+        <div>
+          <h2 className="card__title">{title}</h2>
+          {subtitle && <p className="card__subtitle">{subtitle}</p>}
+        </div>
+      </div>
+      {children}
+    </section>
   );
 }
 
@@ -156,38 +132,46 @@ function AreasTable({ areas }) {
   const maxDue = Math.max(0, ...areas.map(dueSoon));
 
   return (
-    <div style={styles.scroll}>
-      <table style={styles.table}>
+    <div className="table-wrap">
+      <table className="table">
         <thead>
           <tr>
-            <th style={styles.th}>Area</th>
-            <th style={{ ...styles.th, ...styles.num }}>Households</th>
-            <th style={{ ...styles.th, ...styles.num }}>Changed (7 d)</th>
-            <th style={{ ...styles.th, ...styles.num }}>Open conflicts</th>
-            <th style={{ ...styles.th, ...styles.num }}>Awaiting review</th>
-            <th style={{ ...styles.th, ...styles.num }}>Sent back</th>
-            <th style={{ ...styles.th, ...styles.num, color: COLOUR.overdue }}>Overdue</th>
-            <th style={{ ...styles.th, ...styles.num, color: COLOUR.today }}>Today</th>
-            <th style={{ ...styles.th, ...styles.num, color: COLOUR.next7Days }}>Next 7 days</th>
+            <th>Area</th>
+            <th className="num">Households</th>
+            <th className="num">Changed (7 d)</th>
+            <th className="num">Open conflicts</th>
+            <th className="num">Awaiting review</th>
+            <th className="num">Sent back</th>
+            {/* The dot matches the bar segment; the word says which it is. */}
+            <th className="num">
+              <span className="legend-dot bar--overdue" aria-hidden="true" />
+              Overdue
+            </th>
+            <th className="num">
+              <span className="legend-dot bar--today" aria-hidden="true" />
+              Today
+            </th>
+            <th className="num">
+              <span className="legend-dot bar--next7Days" aria-hidden="true" />
+              Next 7 days
+            </th>
           </tr>
         </thead>
         <tbody>
           {areas.map((area) => (
             <tr key={area.areaId ?? "none"}>
-              <td style={styles.td}>
-                {area.areaId === null ? <em>{area.name}</em> : area.name}
-              </td>
-              <td style={{ ...styles.td, ...styles.num }}>
+              <td className="cell-primary">{area.areaId === null ? <em>{area.name}</em> : area.name}</td>
+              <td className="num">
                 {area.households}
-                <Bar value={area.households} max={maxHouseholds} colour={COLOUR.households} />
+                <Bar value={area.households} max={maxHouseholds} />
               </td>
-              <td style={{ ...styles.td, ...styles.num }}>{area.changedLast7Days}</td>
-              <td style={{ ...styles.td, ...styles.num }}>{area.openConflicts}</td>
-              <td style={{ ...styles.td, ...styles.num }}>{area.reviews?.pending ?? "—"}</td>
-              <td style={{ ...styles.td, ...styles.num }}>{area.reviews?.rejected ?? "—"}</td>
-              <td style={{ ...styles.td, ...styles.num }}>{area.visits.overdue}</td>
-              <td style={{ ...styles.td, ...styles.num }}>{area.visits.today}</td>
-              <td style={{ ...styles.td, ...styles.num }}>
+              <td className="num">{area.changedLast7Days}</td>
+              <td className="num">{area.openConflicts}</td>
+              <td className="num">{area.reviews?.pending ?? "—"}</td>
+              <td className="num">{area.reviews?.rejected ?? "—"}</td>
+              <td className="num">{area.visits.overdue}</td>
+              <td className="num">{area.visits.today}</td>
+              <td className="num">
                 {area.visits.next7Days}
                 <VisitsBar visits={area.visits} max={maxDue} />
               </td>
@@ -200,29 +184,33 @@ function AreasTable({ areas }) {
 }
 
 function WorkersTable({ workers }) {
-  if (workers.length === 0) return <p style={styles.muted}>No field workers yet.</p>;
+  if (workers.length === 0) return <StateMessage title="No field workers yet." />;
   return (
-    <div style={styles.scroll}>
-      <table style={styles.table}>
+    <div className="table-wrap">
+      <table className="table">
         <thead>
           <tr>
-            <th style={styles.th}>Field worker</th>
-            <th style={styles.th}>Area</th>
-            <th style={{ ...styles.th, ...styles.num }}>Records</th>
-            <th style={styles.th}>Last change</th>
-            <th style={styles.th}>Last sign-in</th>
-            <th style={styles.th}>Active</th>
+            <th>Field worker</th>
+            <th>Area</th>
+            <th className="num">Records</th>
+            <th>Last change</th>
+            <th>Last sign-in</th>
+            <th>Status</th>
           </tr>
         </thead>
         <tbody>
           {workers.map((worker) => (
-            <tr key={worker.id} style={worker.isActive ? undefined : { opacity: 0.6 }}>
-              <td style={styles.td}>{worker.fullName}</td>
-              <td style={styles.td}>{worker.areaName ?? <em>none</em>}</td>
-              <td style={{ ...styles.td, ...styles.num }}>{worker.recordsCreated}</td>
-              <td style={styles.td}>{zonedShort(worker.lastChangeAt) ?? "—"}</td>
-              <td style={styles.td}>{zonedShort(worker.lastLoginAt) ?? "never"}</td>
-              <td style={styles.td}>{worker.isActive ? "Yes" : "No"}</td>
+            <tr key={worker.id} className={worker.isActive ? undefined : "is-inactive"}>
+              <td className="cell-primary">{worker.fullName}</td>
+              <td>{worker.areaName ?? <em>none</em>}</td>
+              <td className="num">{worker.recordsCreated}</td>
+              <td className="nowrap">{zonedShort(worker.lastChangeAt) ?? "—"}</td>
+              <td className="nowrap">{zonedShort(worker.lastLoginAt) ?? "never"}</td>
+              <td>
+                <span className={worker.isActive ? "chip chip--approved" : "chip"}>
+                  {worker.isActive ? "Active" : "Inactive"}
+                </span>
+              </td>
             </tr>
           ))}
         </tbody>
@@ -232,25 +220,25 @@ function WorkersTable({ workers }) {
 }
 
 function FormUsageTable({ formUsage }) {
-  if (formUsage.length === 0) return <p style={styles.muted}>No records yet.</p>;
+  if (formUsage.length === 0) return <StateMessage title="No records yet." />;
   return (
-    <div style={styles.scroll}>
-      <table style={styles.table}>
+    <div className="table-wrap">
+      <table className="table">
         <thead>
           <tr>
-            <th style={styles.th}>Form</th>
-            <th style={{ ...styles.th, ...styles.num }}>Version</th>
-            <th style={{ ...styles.th, ...styles.num }}>Records</th>
-            <th style={{ ...styles.th, ...styles.num }}>Deleted</th>
+            <th>Form</th>
+            <th className="num">Version</th>
+            <th className="num">Records</th>
+            <th className="num">Deleted</th>
           </tr>
         </thead>
         <tbody>
           {formUsage.map((row) => (
             <tr key={`${row.formType}#${row.formVersion}`}>
-              <td style={styles.td}>{row.title ?? row.formType}</td>
-              <td style={{ ...styles.td, ...styles.num }}>{row.formVersion}</td>
-              <td style={{ ...styles.td, ...styles.num }}>{row.records}</td>
-              <td style={{ ...styles.td, ...styles.num }}>{row.deletedRecords}</td>
+              <td className="cell-primary">{row.title ?? row.formType}</td>
+              <td className="num">{row.formVersion}</td>
+              <td className="num">{row.records}</td>
+              <td className="num">{row.deletedRecords}</td>
             </tr>
           ))}
         </tbody>
@@ -267,7 +255,7 @@ function ExportPanel({ forms, isAdmin }) {
   // The admin's reason for an unmasked export, kept in the access log.
   const [reason, setReason] = useState("");
 
-  if (forms.length === 0) return <p style={styles.muted}>No published forms to export.</p>;
+  if (forms.length === 0) return <StateMessage title="No published forms to export." />;
 
   // A Refresh can bring a different list of forms; a choice that is no longer
   // in it falls back to the first rather than exporting a form not shown.
@@ -307,35 +295,44 @@ function ExportPanel({ forms, isAdmin }) {
     }
   }
 
+  const reasonProblem = checkAccessReason(reason) !== null;
+
   return (
-    <>
-      <div style={styles.row}>
-        {forms.length > 1 && (
-          <select value={formType} onChange={(e) => setFormType(e.target.value)} disabled={busy}>
-            {forms.map((form) => (
-              <option key={form.formType} value={form.formType}>
-                {form.title}
-              </option>
-            ))}
-          </select>
-        )}
-        <label style={{ fontSize: 14 }}>
-          <input
-            type="checkbox"
-            checked={includeDeleted}
-            onChange={(e) => setIncludeDeleted(e.target.checked)}
-            disabled={busy}
-          />{" "}
-          Include deleted records
-        </label>
-        <button onClick={() => handleDownload("csv")} disabled={busy || !formType}>
-          {busy ? "Downloading…" : "Download CSV"}
-        </button>
-        <button onClick={() => handleDownload("xlsx")} disabled={busy || !formType}>
-          Download Excel
-        </button>
+    <div className="card__body">
+      <div className="toolbar">
+        <div className="toolbar__group">
+          {forms.length > 1 && (
+            <label className="form-field">
+              Form
+              <select value={formType} onChange={(e) => setFormType(e.target.value)} disabled={busy}>
+                {forms.map((form) => (
+                  <option key={form.formType} value={form.formType}>
+                    {form.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={includeDeleted}
+              onChange={(e) => setIncludeDeleted(e.target.checked)}
+              disabled={busy}
+            />
+            Include deleted records
+          </label>
+        </div>
+        <div className="toolbar__group">
+          <button className="btn btn--primary" onClick={() => handleDownload("csv")} disabled={busy || !formType}>
+            {busy ? "Downloading…" : "Download CSV"}
+          </button>
+          <button className="btn" onClick={() => handleDownload("xlsx")} disabled={busy || !formType}>
+            Download Excel
+          </button>
+        </div>
       </div>
-      <p style={styles.muted}>
+      <p className="muted">
         Every version of {forms.find((f) => f.formType === formType)?.title ?? "the form"}, one
         column per question; the Excel file adds a Summary sheet. Answers marked sensitive are
         masked, and their column headers say &ldquo;(masked)&rdquo;. Records whose household
@@ -345,37 +342,39 @@ function ExportPanel({ forms, isAdmin }) {
       {/* Drawn for admins only; /api/export/sensitive refuses everyone else
           against the token and the database, whatever is drawn here. */}
       {isAdmin && (
-        <div style={styles.row}>
-          <label style={{ fontSize: 14, flex: "1 1 18rem" }}>
-            Export with sensitive fields — reason ({ACCESS_REASON.min}–{ACCESS_REASON.max}{" "}
-            characters, kept in the access log){" "}
-            <input
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              disabled={busy}
-              style={{ width: "100%" }}
-            />
+        <div className="confirm">
+          <h3 className="confirm__title">Export with sensitive fields (admins)</h3>
+          <label className="form-field">
+            Reason
+            <span className="form-field__hint">
+              {ACCESS_REASON.min}–{ACCESS_REASON.max} characters, kept in the access log
+            </span>
+            <input value={reason} onChange={(e) => setReason(e.target.value)} disabled={busy} />
           </label>
-          <button
-            onClick={() => handleSensitiveDownload("csv")}
-            disabled={busy || !formType || checkAccessReason(reason) !== null}
-          >
-            Sensitive CSV
-          </button>
-          <button
-            onClick={() => handleSensitiveDownload("xlsx")}
-            disabled={busy || !formType || checkAccessReason(reason) !== null}
-          >
-            Sensitive Excel
-          </button>
+          <div className="form-actions">
+            <button
+              className="btn btn--danger"
+              onClick={() => handleSensitiveDownload("csv")}
+              disabled={busy || !formType || reasonProblem}
+            >
+              Sensitive CSV
+            </button>
+            <button
+              className="btn btn--danger"
+              onClick={() => handleSensitiveDownload("xlsx")}
+              disabled={busy || !formType || reasonProblem}
+            >
+              Sensitive Excel
+            </button>
+          </div>
         </div>
       )}
       {notice && (
-        <p role={notice.tone === "warn" ? "alert" : "status"} style={styles.notice(notice.tone)}>
+        <p role={notice.tone === "warn" ? "alert" : "status"} className={`notice notice--${notice.tone}`}>
           {notice.text}
         </p>
       )}
-    </>
+    </div>
   );
 }
 
@@ -399,7 +398,7 @@ class ChartsBoundary extends Component {
   render() {
     if (!this.state.failed) return this.props.children;
     return (
-      <p role="alert" style={styles.notice("warn")}>
+      <p role="alert" className="notice notice--warn">
         The charts could not be loaded. Check the connection, then{" "}
         <button onClick={() => window.location.reload()}>Reload</button>. If Setu has just been
         updated, reload from the update prompt.
@@ -449,80 +448,91 @@ function DashboardPanels({ isAdmin }) {
   }, [reloadToken]);
 
   const header = (
-    <div style={styles.row}>
-      <span style={styles.muted}>
-        {data ? (
-          <>
-            As of <strong>{zonedShort(data.asOf)}</strong> ({data.timeZone})
-          </>
-        ) : loading ? (
-          "Loading…"
-        ) : null}
-      </span>
-      <button onClick={reload} disabled={loading}>
-        {loading && data ? "Refreshing…" : "Refresh"}
-      </button>
-    </div>
+    <DashboardHeader
+      actions={
+        <>
+          {data && (
+            <span className="muted">
+              As of <strong>{zonedShort(data.asOf)}</strong> ({data.timeZone})
+            </span>
+          )}
+          <button className="btn" onClick={reload} disabled={loading}>
+            <Icon name="refresh" className="btn__icon" />
+            {loading && data ? "Refreshing…" : "Refresh"}
+          </button>
+        </>
+      }
+    />
   );
 
   if (loadError) {
     return (
       <>
         {header}
-        <p style={styles.notice("warn")}>{describe(loadError)}</p>
+        <StateMessage tone="error" title="The dashboard could not be loaded.">
+          {describe(loadError)}
+        </StateMessage>
       </>
     );
   }
-  if (!data) return header;
+  if (!data) {
+    return (
+      <>
+        {header}
+        <StateMessage tone="loading" title="Loading the dashboard…" />
+      </>
+    );
+  }
 
   return (
     <>
       {header}
       <Totals data={data} />
 
-      <h3>Charts</h3>
       <ChartsBoundary>
-        <Suspense fallback={<p style={styles.muted}>Loading charts…</p>}>
+        <Suspense fallback={<StateMessage tone="loading" title="Loading charts…" />}>
           <AnalyticsSection dashboard={data} describeError={describe} />
         </Suspense>
       </ChartsBoundary>
 
-      <h3>Areas</h3>
-      <p style={styles.muted}>
-        Visits are counted by each record&rsquo;s own form version, as phones list them, with
-        today taken as {data.today} in {data.timeZone}.
-      </p>
-      <AreasTable areas={data.areas} />
+      <TableCard
+        title="Areas"
+        subtitle={`Visits are counted by each record's own form version, as phones list them, with today taken as ${data.today} in ${data.timeZone}.`}
+      >
+        <AreasTable areas={data.areas} />
+      </TableCard>
 
-      <h3>Field workers</h3>
-      <WorkersTable workers={data.workers} />
+      <div className="split">
+        <TableCard title="Field workers">
+          <WorkersTable workers={data.workers} />
+        </TableCard>
+        <TableCard title="Form usage">
+          <FormUsageTable formUsage={data.formUsage} />
+        </TableCard>
+      </div>
 
-      <h3>Form usage</h3>
-      <FormUsageTable formUsage={data.formUsage} />
-
-      <h3>Export</h3>
-      <ExportPanel forms={data.forms} isAdmin={isAdmin} />
+      <TableCard title="Export" subtitle="Records of one form as a CSV or Excel file.">
+        <ExportPanel forms={data.forms} isAdmin={isAdmin} />
+      </TableCard>
     </>
   );
 }
 
 export default function DashboardScreen({ online, isAdmin = false }) {
   return (
-    <div style={styles.section}>
-      <h2>Dashboard</h2>
-      <p style={styles.muted}>
-        {/* Said up front, like Admin and Conflicts: one of the places in the app
-            that do not work offline. */}
-        How field work stands across the organisation, read from the server, so this needs
-        a connection.
-      </p>
+    <div className="page">
       {/* navigator.onLine is trusted only in this direction: "offline" means no
           network interface at all. "Online" proves nothing, which is why the
           panels also say so when a request cannot reach the server. */}
       {online ? (
         <DashboardPanels isAdmin={isAdmin} />
       ) : (
-        <p style={styles.notice("warn")}>{OFFLINE_MESSAGE}</p>
+        <>
+          <DashboardHeader />
+          <StateMessage tone="offline" title={OFFLINE_MESSAGE}>
+            The numbers come back as soon as this device is online again.
+          </StateMessage>
+        </>
       )}
     </div>
   );

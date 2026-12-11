@@ -1,0 +1,29 @@
+/* CompareGrid.jsx as a field worker sees it (their conflict view and
+   resolution notice). These are the values its inline styles held, moved here
+   unchanged so the supervisor console can restyle the same markup
+   (styles/console.css, under .console). */
+
+.compare-grid {
+  display: grid;
+  grid-template-columns: 10rem 1fr 1fr;
+  gap: 0.25rem 0.75rem;
+  font-size: 13px;
+  margin-top: 0.5rem;
+  padding: 0.5rem;
+  background: #fafafa;
+  color: #111;
+  border: 1px solid #eee;
+}
+
+.compare-grid__head {
+  font-weight: 600;
+}
+
+.compare-grid__label {
+  color: #666;
+  font-size: 14px;
+}
+
+.compare-grid__cell.is-different {
+  background: #fff1f2;
+}

@@ -2,6 +2,7 @@ import { Fragment } from "react";
 import { differingFields } from "../lib/payload.js";
 import { describeFields } from "../forms/formRules.js";
 import AnswerValue from "../forms/AnswerValue.jsx";
+import "./compareGrid.css";
 
 // Two payloads side by side, with the fields that actually differ tinted.
 //
@@ -21,23 +22,6 @@ import AnswerValue from "../forms/AnswerValue.jsx";
 // The tinting is not decoration. Nobody diffs twenty identical fields by eye,
 // and a worker or supervisor who cannot find the disagreement will either
 // assume a visit was lost or keep the wrong version.
-
-const styles = {
-  grid: {
-    display: "grid",
-    gridTemplateColumns: "10rem 1fr 1fr",
-    gap: "0.25rem 0.75rem",
-    fontSize: 13,
-    marginTop: "0.5rem",
-    padding: "0.5rem",
-    background: "#fafafa",
-    color: "#111",
-    border: "1px solid #eee",
-  },
-  head: { fontWeight: 600 },
-  label: { color: "#666", fontSize: 14 },
-  differs: { background: "#fff1f2" },
-};
 
 /**
  * @param {object}   props
@@ -82,27 +66,27 @@ export default function CompareGrid({
     renderCell?.(side, key, field, value) ?? <AnswerValue field={field} value={value} />;
 
   return (
-    <div style={styles.grid}>
-      <span style={styles.head} />
-      <span style={styles.head}>{leftLabel}</span>
-      <span style={styles.head}>{rightLabel}</span>
+    <div className="compare-grid">
+      <span className="compare-grid__head" />
+      <span className="compare-grid__head">{leftLabel}</span>
+      <span className="compare-grid__head">{rightLabel}</span>
 
       {rows.map(({ key, label, field }) => {
-        const tint = differs.has(key) ? styles.differs : undefined;
+        const mark = differs.has(key) ? " is-different" : "";
         return (
           <Fragment key={key}>
-            <span style={styles.label}>{label}</span>
-            <span style={tint}>{cell("left", key, field, left?.[key] ?? null)}</span>
-            <span style={tint}>{cell("right", key, field, right?.[key] ?? null)}</span>
+            <span className={`compare-grid__label${mark}`}>{label}</span>
+            <span className={`compare-grid__cell${mark}`}>{cell("left", key, field, left?.[key] ?? null)}</span>
+            <span className={`compare-grid__cell${mark}`}>{cell("right", key, field, right?.[key] ?? null)}</span>
           </Fragment>
         );
       })}
 
       {extraRows.map(([label, a, b]) => (
         <Fragment key={label}>
-          <span style={styles.label}>{label}</span>
-          <span>{a}</span>
-          <span>{b}</span>
+          <span className="compare-grid__label">{label}</span>
+          <span className="compare-grid__cell">{a}</span>
+          <span className="compare-grid__cell">{b}</span>
         </Fragment>
       ))}
     </div>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, NetworkError, NotAuthenticatedError } from "../lib/api.js";
 import { listAccessLog, listUsersForFilter } from "./accessLogService.js";
+import { PageHeader, StateMessage } from "../console/ConsoleUi.jsx";
 
 // Admins only, online only: every time someone saw a household's sensitive
 // answers through the server — one answer revealed on a supervisor screen, or
@@ -23,24 +24,12 @@ const ACTION_LABEL = {
   export: "Exported unmasked",
 };
 
-const styles = {
-  section: { marginTop: "2rem", borderTop: "1px solid #ddd", paddingTop: "1rem" },
-  muted: { color: "#666", fontSize: 14 },
-  row: { display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "end", margin: "0.5rem 0" },
-  label: { display: "flex", flexDirection: "column", fontSize: 13 },
-  table: { borderCollapse: "collapse", width: "100%", fontSize: 13 },
-  th: { textAlign: "left", borderBottom: "1px solid #ccc", padding: "0.25rem 0.5rem" },
-  td: { borderBottom: "1px solid #eee", padding: "0.25rem 0.5rem", verticalAlign: "top" },
-  reason: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" },
-  code: { fontFamily: "monospace" },
-  notice: {
-    padding: "0.5rem 0.75rem",
-    borderRadius: 4,
-    fontSize: 14,
-    border: "1px solid #b45309",
-    background: "#fffbeb",
-    color: "#111",
-  },
+// Revealing one answer and exporting a whole form unmasked are both reads of
+// sensitive data; the export reaches more households, so it reads as the
+// stronger warning.
+const ACTION_CHIP = {
+  reveal: "chip chip--pending",
+  export: "chip chip--rejected",
 };
 
 function describe(error) {
@@ -138,114 +127,134 @@ function AccessLogPanels() {
   }
 
   return (
-    <>
-      <form style={styles.row} onSubmit={apply}>
-        <label style={styles.label}>
-          User
-          <select
-            value={draft.userId}
-            onChange={(e) => setDraft({ ...draft, userId: e.target.value })}
-            disabled={loading}
-          >
-            <option value="">Everyone</option>
-            {users.map((user) => (
-              <option key={user.id} value={user.id}>
-                {user.fullName} ({user.role})
-              </option>
-            ))}
-          </select>
-        </label>
-        <label style={styles.label}>
-          From
-          <input
-            type="date"
-            value={draft.from}
-            onChange={(e) => setDraft({ ...draft, from: e.target.value })}
-            disabled={loading}
-          />
-        </label>
-        <label style={styles.label}>
-          To (inclusive)
-          <input
-            type="date"
-            value={draft.to}
-            onChange={(e) => setDraft({ ...draft, to: e.target.value })}
-            disabled={loading}
-          />
-        </label>
-        <button type="submit" disabled={loading}>
-          {loading ? "Loading…" : "Apply"}
-        </button>
+    <div className="stack">
+      <form className="card" onSubmit={apply} aria-label="Filters">
+        <div className="card__body">
+          <div className="form-grid">
+            <label className="form-field">
+              User
+              <select
+                value={draft.userId}
+                onChange={(e) => setDraft({ ...draft, userId: e.target.value })}
+                disabled={loading}
+              >
+                <option value="">Everyone</option>
+                {users.map((user) => (
+                  <option key={user.id} value={user.id}>
+                    {user.fullName} ({user.role})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="form-field">
+              From
+              <input
+                type="date"
+                value={draft.from}
+                onChange={(e) => setDraft({ ...draft, from: e.target.value })}
+                disabled={loading}
+              />
+            </label>
+            <label className="form-field">
+              To (inclusive)
+              <input
+                type="date"
+                value={draft.to}
+                onChange={(e) => setDraft({ ...draft, to: e.target.value })}
+                disabled={loading}
+              />
+            </label>
+            <div className="form-actions">
+              <button type="submit" className="btn btn--primary" disabled={loading}>
+                {loading ? "Loading…" : "Apply"}
+              </button>
+            </div>
+          </div>
+        </div>
       </form>
 
-      {error && (
-        <p role="alert" style={styles.notice}>
+      {error && entries.length > 0 && (
+        <p role="alert" className="notice notice--warn">
           {error}
         </p>
       )}
 
-      {entries.length === 0 && !loading && !error ? (
-        <p style={styles.muted}>Nothing in the log for these filters.</p>
-      ) : (
-        <table style={styles.table}>
-          <thead>
-            <tr>
-              <th style={styles.th}>When</th>
-              <th style={styles.th}>Who</th>
-              <th style={styles.th}>What</th>
-              <th style={styles.th}>Record · field</th>
-              <th style={styles.th}>Reason</th>
-            </tr>
-          </thead>
-          <tbody>
-            {entries.map((entry) => (
-              <tr key={entry.id}>
-                <td style={styles.td}>{when(entry.accessedAtIso)}</td>
-                <td style={styles.td}>{entry.userName ?? "a user no longer listed"}</td>
-                <td style={styles.td}>
-                  {ACTION_LABEL[entry.action] ?? entry.action} · {entry.formType}
-                </td>
-                <td style={styles.td}>
-                  {entry.action === "export" ? (
-                    "whole form"
-                  ) : (
-                    <>
-                      <span style={styles.code}>
-                        {entry.shortCode ?? entry.recordId?.slice(0, 8) ?? "—"}
-                      </span>{" "}
-                      · {entry.fieldKey}
-                    </>
-                  )}
-                </td>
-                {/* Free text, shown as text: React escapes it. */}
-                <td style={{ ...styles.td, ...styles.reason }}>{entry.reason}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+      <section className="card">
+        {entries.length === 0 ? (
+          loading ? (
+            <StateMessage tone="loading" title="Loading the access log…" />
+          ) : error ? (
+            <StateMessage tone="error" title="The access log could not be loaded.">
+              {error}
+            </StateMessage>
+          ) : (
+            <StateMessage title="Nothing in the log for these filters.">
+              Reveals and unmasked exports are listed here as they happen.
+            </StateMessage>
+          )
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>When</th>
+                  <th>Who</th>
+                  <th>What</th>
+                  <th>Record · field</th>
+                  <th>Reason</th>
+                </tr>
+              </thead>
+              <tbody>
+                {entries.map((entry) => (
+                  <tr key={entry.id}>
+                    <td className="nowrap">{when(entry.accessedAtIso)}</td>
+                    <td className="cell-primary">{entry.userName ?? "a user no longer listed"}</td>
+                    <td>
+                      <span className={ACTION_CHIP[entry.action] ?? "chip"}>
+                        {ACTION_LABEL[entry.action] ?? entry.action}
+                      </span>
+                      <div className="cell-meta">{entry.formType}</div>
+                    </td>
+                    <td>
+                      {entry.action === "export" ? (
+                        "whole form"
+                      ) : (
+                        <>
+                          <span className="code">{entry.shortCode ?? entry.recordId?.slice(0, 8) ?? "—"}</span>{" "}
+                          · {entry.fieldKey}
+                        </>
+                      )}
+                    </td>
+                    {/* Free text, shown as text: React escapes it. */}
+                    <td className="wrap-text">{entry.reason}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       {nextCursor && (
-        <p>
-          <button onClick={loadMore} disabled={loading}>
+        <div>
+          <button className="btn" onClick={loadMore} disabled={loading}>
             {loading ? "Loading…" : "Older entries"}
           </button>
-        </p>
+        </div>
       )}
-    </>
+    </div>
   );
 }
 
 export default function AccessLogScreen({ online }) {
   return (
-    <div style={styles.section}>
-      <h2>Sensitive data access log</h2>
-      <p style={styles.muted}>
-        Every reveal of a sensitive answer and every unmasked export, newest first, with the
-        reason given. Times are the server&apos;s, in the organisation&apos;s time zone. Needs a
-        connection.
-      </p>
-      {online ? <AccessLogPanels /> : <p style={styles.notice}>{OFFLINE_MESSAGE}</p>}
+    <div className="page">
+      <PageHeader
+        title="Sensitive data access log"
+        onlineOnly
+        description="Every reveal of a sensitive answer and every unmasked export, newest first, with the reason given. Times are the server's, in the organisation's time zone. Needs a connection."
+      />
+      {online ? <AccessLogPanels /> : <StateMessage tone="offline" title={OFFLINE_MESSAGE} />}
     </div>
   );
 }

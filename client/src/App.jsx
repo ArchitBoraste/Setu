@@ -11,6 +11,8 @@ import { hasWebCrypto } from "./crypto/cipher.js";
 import { DEFAULT_AUTO_LOCK_MS, LOCK_EVENT, isUnlocked, watchActivity } from "./crypto/keySession.js";
 import UpdatePrompt from "./components/UpdatePrompt.jsx";
 import LazyScreen from "./components/LazyScreen.jsx";
+import ConsoleShell from "./console/ConsoleShell.jsx";
+import { PageHeader } from "./console/ConsoleUi.jsx";
 import CaptureScreen from "./records/CaptureScreen.jsx";
 import RemoveAccountPanel from "./records/RemoveAccountPanel.jsx";
 import { DATABASE_OUTDATED_EVENT } from "./db/index.js";
@@ -209,23 +211,181 @@ const CAN_REVIEW_RECORDS = new Set(["supervisor", "admin"]);
 // meets duplicates only as the advisory prompt when saving a new record.
 const CAN_DECIDE_DUPLICATES = new Set(["supervisor", "admin"]);
 
+// Supervisors and admins work in the console: a laptop layout with a sidebar
+// of screens (console/ConsoleShell.jsx). A field worker keeps the phone screen
+// below, unchanged.
+const USES_CONSOLE = new Set(["supervisor", "admin"]);
+
+// The console's screens, in sidebar order, each shown only to the roles that
+// may see it. "Users & areas" and "Forms" are two views of the one admin
+// screen.
+const CONSOLE_GROUPS = [
+  {
+    label: "Supervision",
+    items: [
+      { id: "dashboard", label: "Dashboard", icon: "dashboard", roles: CAN_SEE_DASHBOARD },
+      { id: "reviews", label: "Review queue", icon: "reviews", roles: CAN_REVIEW_RECORDS },
+      { id: "conflicts", label: "Conflicts", icon: "conflicts", roles: CAN_REVIEW_CONFLICTS },
+      { id: "duplicates", label: "Duplicates", icon: "duplicates", roles: CAN_DECIDE_DUPLICATES },
+    ],
+  },
+  {
+    // Supervisors and admins capture and sync on their own device too.
+    label: "Field work",
+    items: [{ id: "records", label: "My records", icon: "records", roles: USES_CONSOLE }],
+  },
+  {
+    label: "Admin",
+    items: [
+      { id: "people", label: "Users & areas", icon: "users", roles: CAN_ADMINISTER },
+      { id: "forms", label: "Forms", icon: "forms", roles: CAN_ADMINISTER },
+      { id: "access-log", label: "Access log", icon: "log", roles: CAN_ADMINISTER },
+    ],
+  },
+];
+
+const ADMIN_VIEWS = new Set(["people", "forms"]);
+
 // A notification tapped opens the app at one of these, after unlock. The
-// worker's two are inside CaptureScreen; the rest are the sections below.
-const SECTION_ID = {
-  reviews: "setu-screen-reviews",
-  conflicts: "setu-screen-conflicts",
-  duplicates: "setu-screen-duplicates",
+// worker's two screens are inside CaptureScreen, under My records.
+const NOTIFICATION_SECTION = {
+  records: "records",
+  "needs-fixing": "records",
+  reviews: "reviews",
+  conflicts: "conflicts",
+  duplicates: "duplicates",
 };
 
-function SignedIn({ user, mode, online, onSignOut, onRemove, busy, openRequest, onOpenHandled }) {
-  // After this render has drawn the request (CaptureScreen adjusts its list
-  // while rendering), scroll to a supervisor section if it names one, and
-  // forget the request so the next unlock does not jump there again.
+/** One screen of the console. Every screen stays mounted, hidden when not shown, as it was when they were stacked on one page. */
+function ConsoleSection({ shown, children }) {
+  return (
+    <section className="console-section console-content" hidden={!shown}>
+      {children}
+    </section>
+  );
+}
+
+function ConsoleHome({ user, mode, online, onSignOut, onRemove, busy, openRequest, onOpenHandled, notices }) {
+  const isAdmin = CAN_ADMINISTER.has(user.role);
+  const groups = CONSOLE_GROUPS.map((group) => ({
+    label: group.label,
+    items: group.items.filter((item) => item.roles.has(user.role)),
+  })).filter((group) => group.items.length > 0);
+
+  const [active, setActive] = useState(groups[0].items[0].id);
+  // The admin screen's last view stays mounted while another screen is shown,
+  // so a form draft is not thrown away by a look at the dashboard.
+  const [adminView, setAdminView] = useState("people");
+
+  function navigate(id) {
+    setActive(id);
+    if (ADMIN_VIEWS.has(id)) setAdminView(id);
+  }
+
+  // A tapped notification picks the screen while rendering, as CaptureScreen
+  // adjusts its list; the request is forgotten once drawn (below).
+  const [shownRequest, setShownRequest] = useState(null);
+  if (openRequest && openRequest !== shownRequest) {
+    setShownRequest(openRequest);
+    const section = NOTIFICATION_SECTION[openRequest.screen];
+    if (section) setActive(section);
+  }
   useEffect(() => {
-    if (!openRequest) return;
-    const id = SECTION_ID[openRequest.screen];
-    if (id) document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
-    onOpenHandled();
+    if (openRequest) onOpenHandled();
+  }, [openRequest, onOpenHandled]);
+
+  return (
+    <ConsoleShell
+      groups={groups}
+      active={active}
+      onNavigate={navigate}
+      user={user}
+      mode={mode}
+      online={online}
+      onSignOut={onSignOut}
+      busy={busy}
+      account={<NotificationSettings userId={user.userId} online={online} />}
+    >
+      {notices}
+
+      {CAN_SEE_DASHBOARD.has(user.role) && (
+        <ConsoleSection shown={active === "dashboard"}>
+          <LazyScreen title="Dashboard">
+            <DashboardScreen online={online} isAdmin={isAdmin} />
+          </LazyScreen>
+        </ConsoleSection>
+      )}
+
+      {CAN_REVIEW_RECORDS.has(user.role) && (
+        <ConsoleSection shown={active === "reviews"}>
+          <LazyScreen title="Reviews">
+            <ReviewQueueScreen online={online} />
+          </LazyScreen>
+        </ConsoleSection>
+      )}
+
+      {CAN_REVIEW_CONFLICTS.has(user.role) && (
+        <ConsoleSection shown={active === "conflicts"}>
+          <LazyScreen title="Conflicts">
+            <ConflictReviewScreen />
+          </LazyScreen>
+        </ConsoleSection>
+      )}
+
+      {CAN_DECIDE_DUPLICATES.has(user.role) && (
+        <ConsoleSection shown={active === "duplicates"}>
+          <LazyScreen title="Possible duplicates">
+            <DuplicateQueueScreen online={online} />
+          </LazyScreen>
+        </ConsoleSection>
+      )}
+
+      {/* The phone's own screen, exactly as a field worker has it, outside
+          .console-content so the console's control styles leave it alone. */}
+      <section className="console-section console-section--field" hidden={active !== "records"}>
+        <div className="page">
+          <PageHeader
+            title="My records"
+            description="Households you capture and edit on this device. They are saved here first and sent to the server when it syncs, as on a field worker's phone."
+          />
+          <div className="field-frame">
+            {/* "Sign in" on the sync banner is a sign-out first: an offline
+                session has no tokens to refresh, and signing out keeps every
+                record on the phone. */}
+            <CaptureScreen onSignIn={onSignOut} openRequest={openRequest} />
+            <RemoveAccountPanel onRemove={onRemove} busy={busy} />
+          </div>
+        </div>
+      </section>
+
+      {isAdmin && (
+        <ConsoleSection shown={ADMIN_VIEWS.has(active)}>
+          <LazyScreen title="Admin">
+            <AdminScreen currentUserId={user.userId} online={online} view={adminView} />
+          </LazyScreen>
+        </ConsoleSection>
+      )}
+
+      {/* Admins only, enforced by /api/admin against the token and the
+          database. Who saw which household's sensitive answers, and why. */}
+      {isAdmin && (
+        <ConsoleSection shown={active === "access-log"}>
+          <LazyScreen title="Sensitive data access log">
+            <AccessLogScreen online={online} />
+          </LazyScreen>
+        </ConsoleSection>
+      )}
+    </ConsoleShell>
+  );
+}
+
+// A field worker's home: the phone screen.
+function SignedIn({ user, mode, online, onSignOut, onRemove, busy, openRequest, onOpenHandled }) {
+  // CaptureScreen has drawn the request by the time this runs (it adjusts its
+  // list while rendering); forget it so the next unlock does not jump there
+  // again.
+  useEffect(() => {
+    if (openRequest) onOpenHandled();
   }, [openRequest, onOpenHandled]);
 
   return (
@@ -250,50 +410,6 @@ function SignedIn({ user, mode, online, onSignOut, onRemove, busy, openRequest, 
           session has no tokens to refresh, and signing out keeps every
           record on the phone. */}
       <CaptureScreen onSignIn={onSignOut} openRequest={openRequest} />
-
-      {CAN_SEE_DASHBOARD.has(user.role) && (
-        <LazyScreen title="Dashboard">
-          <DashboardScreen online={online} isAdmin={CAN_ADMINISTER.has(user.role)} />
-        </LazyScreen>
-      )}
-
-      {CAN_REVIEW_RECORDS.has(user.role) && (
-        <div id={SECTION_ID.reviews}>
-          <LazyScreen title="Reviews">
-            <ReviewQueueScreen online={online} />
-          </LazyScreen>
-        </div>
-      )}
-
-      {CAN_DECIDE_DUPLICATES.has(user.role) && (
-        <div id={SECTION_ID.duplicates}>
-          <LazyScreen title="Possible duplicates">
-            <DuplicateQueueScreen online={online} />
-          </LazyScreen>
-        </div>
-      )}
-
-      {CAN_REVIEW_CONFLICTS.has(user.role) && (
-        <div id={SECTION_ID.conflicts}>
-          <LazyScreen title="Conflicts">
-            <ConflictReviewScreen />
-          </LazyScreen>
-        </div>
-      )}
-
-      {CAN_ADMINISTER.has(user.role) && (
-        <LazyScreen title="Admin">
-          <AdminScreen currentUserId={user.userId} online={online} />
-        </LazyScreen>
-      )}
-
-      {/* Admins only, enforced by /api/admin against the token and the
-          database. Who saw which household's sensitive answers, and why. */}
-      {CAN_ADMINISTER.has(user.role) && (
-        <LazyScreen title="Sensitive data access log">
-          <AccessLogScreen online={online} />
-        </LazyScreen>
-      )}
 
       <RemoveAccountPanel onRemove={onRemove} busy={busy} />
     </div>
@@ -478,6 +594,34 @@ export default function App() {
       setSession(null);
       setLockReason(null);
     });
+
+  if (secure && !restoring && session && lockReason === null && USES_CONSOLE.has(session.user.role)) {
+    return (
+      <>
+        <ConsoleHome
+          user={session.user}
+          mode={session.mode}
+          online={online}
+          onSignOut={handleSignOut}
+          onRemove={handleRemove}
+          busy={busy}
+          openRequest={openRequest}
+          onOpenHandled={clearOpenRequest}
+          notices={
+            <>
+              <DatabaseOutdatedBanner />
+              {error && (
+                <p role="alert" className="notice notice--danger">
+                  {error}
+                </p>
+              )}
+            </>
+          }
+        />
+        <UpdatePrompt />
+      </>
+    );
+  }
 
   return (
     <div style={styles.page}>

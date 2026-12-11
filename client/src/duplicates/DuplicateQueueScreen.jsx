@@ -8,9 +8,9 @@ import CompareGrid from "../components/CompareGrid.jsx";
 import RevealField from "../masking/RevealField.jsx";
 import AnswerValue from "../forms/AnswerValue.jsx";
 import { dismissDuplicate, listDuplicates, removeDuplicate } from "./duplicateService.js";
+import { Icon, PageHeader, StateMessage } from "../console/ConsoleUi.jsx";
 
-// Temporary duplicates screen, matching the rest of the app: minimal inline
-// styling, enough to prove the decision path works end to end.
+// The duplicate queue in the supervisor console (styles/console.css).
 //
 // ONLINE-ONLY, and says so: removing a household is a decision taken against
 // the records as the server holds them now (see duplicateService.js).
@@ -30,23 +30,6 @@ const TABS = [
   { status: "dismissed", label: "Not duplicates" },
   { status: "resolved", label: "Removed" },
 ];
-
-const styles = {
-  section: { marginTop: "2rem", borderTop: "1px solid #ddd", paddingTop: "1rem" },
-  muted: { color: "#666", fontSize: 14 },
-  tabs: { display: "flex", gap: "0.5rem", margin: "0.5rem 0", flexWrap: "wrap" },
-  card: { border: "1px solid #ddd", borderRadius: 4, padding: "0.75rem", marginBottom: "0.75rem" },
-  code: { fontFamily: "ui-monospace, monospace", fontWeight: 700 },
-  actions: { display: "flex", gap: "0.5rem", flexWrap: "wrap", marginTop: "0.5rem" },
-  notice: (tone) => ({
-    padding: "0.5rem 0.75rem",
-    borderRadius: 4,
-    fontSize: 14,
-    border: `1px solid ${tone === "warn" ? "#b45309" : "#15803d"}`,
-    background: tone === "warn" ? "#fffbeb" : "#f0fdf4",
-    color: "#111",
-  }),
-};
 
 const short = (id) => (typeof id === "string" ? id.slice(0, 8) : "—");
 const nameOf = (side) => side.shortCode ?? `record ${short(side.id)}`;
@@ -102,60 +85,88 @@ function PairCard({ item, catalog, busy, onDismiss, onRemove }) {
   const open = item.status === "open";
 
   return (
-    <li style={styles.card}>
-      <strong>
-        <span style={styles.code}>{nameOf(left)}</span> and{" "}
-        <span style={styles.code}>{nameOf(right)}</span>
-      </strong>{" "}
-      <span style={styles.muted}>
-        {item.reasons.join(" · ")} · flagged {shortTime(item.createdAt)}
-      </span>
-      <p style={styles.muted}>
-        {nameOf(left)}: {summarise(left.payload, leftDefinition)} — {sideCaption(left)}
-        <br />
-        {nameOf(right)}: {summarise(right.payload, rightDefinition)} — {sideCaption(right)}
-      </p>
+    <li className="card">
+      <div className="card__header">
+        <div>
+          <h2 className="card__title">
+            <span className="code">{nameOf(left)}</span> and <span className="code">{nameOf(right)}</span>
+          </h2>
+          <p className="card__subtitle">Flagged {shortTime(item.createdAt)}</p>
+        </div>
+        {/* The server's reasons for asking: "same phone", "name 92% similar,
+            30 m apart". */}
+        <div className="chip-row">
+          {item.reasons.map((reason) => (
+            <span key={reason} className="chip chip--duplicate">
+              {reason}
+            </span>
+          ))}
+        </div>
+      </div>
 
-      {/* Sensitive answers come masked from the server; each side's Reveal
-          asks for that record's current answer, logged. A deleted record's
-          answer can still be revealed: soft-deleted is not erased. */}
-      <CompareGrid
-        leftLabel={nameOf(left)}
-        rightLabel={nameOf(right)}
-        left={left.payload}
-        right={right.payload}
-        definitions={[leftDefinition, rightDefinition]}
-        maskedKeys={[...new Set([...(left.maskedFields ?? []), ...(right.maskedFields ?? [])])]}
-        renderCell={(side, key, field, value) => {
-          const record = side === "left" ? left : right;
-          if (!(record.maskedFields ?? []).includes(key)) {
-            // Photos drawn, not counted: telling two households apart is
-            // what this screen is for.
-            return field?.type === "photo" ? <AnswerValue field={field} value={value} recordId={record.id} /> : undefined;
-          }
-          return <RevealField recordId={record.id} fieldKey={key} field={field} value={value} />;
-        }}
-      />
+      <div className="card__body">
+        <div className="pair-sides">
+          {[
+            [left, leftDefinition],
+            [right, rightDefinition],
+          ].map(([side, definition]) => (
+            <div key={side.id} className="pair-side">
+              <div className="pair-side__name">
+                <span className="code">{nameOf(side)}</span>
+                {summarise(side.payload, definition)}
+              </div>
+              <p className="cell-meta">{sideCaption(side)}</p>
+            </div>
+          ))}
+        </div>
 
-      {open ? (
-        <div style={styles.actions}>
-          <button type="button" disabled={busy} onClick={() => onDismiss(item)}>
+        {/* Sensitive answers come masked from the server; each side's Reveal
+            asks for that record's current answer, logged. A deleted record's
+            answer can still be revealed: soft-deleted is not erased. */}
+        <CompareGrid
+          leftLabel={nameOf(left)}
+          rightLabel={nameOf(right)}
+          left={left.payload}
+          right={right.payload}
+          definitions={[leftDefinition, rightDefinition]}
+          maskedKeys={[...new Set([...(left.maskedFields ?? []), ...(right.maskedFields ?? [])])]}
+          renderCell={(side, key, field, value) => {
+            const record = side === "left" ? left : right;
+            if (!(record.maskedFields ?? []).includes(key)) {
+              // Photos drawn, not counted: telling two households apart is
+              // what this screen is for.
+              return field?.type === "photo" ? <AnswerValue field={field} value={value} recordId={record.id} /> : undefined;
+            }
+            return <RevealField recordId={record.id} fieldKey={key} field={field} value={value} />;
+          }}
+        />
+
+        {!open && (
+          <p className="muted">
+            <span className={item.status === "dismissed" ? "chip" : "chip chip--rejected"}>
+              {item.status === "dismissed" ? "Not duplicates" : "Removed"}
+            </span>{" "}
+            {item.status === "dismissed" ? "Marked not duplicates" : "Removed as a duplicate"} by{" "}
+            {item.decidedByName ?? "someone no longer here"} {shortTime(item.decidedAt)}
+            {item.removed &&
+              ` · ${item.removed.recordId === left.id ? nameOf(left) : nameOf(right)} removed at version ${item.removed.version}; its answers are kept with this decision`}
+          </p>
+        )}
+      </div>
+
+      {open && (
+        <div className="card__footer">
+          <span className="card__footer-label">Decide</span>
+          <button type="button" className="btn" disabled={busy} onClick={() => onDismiss(item)}>
             Not duplicates
           </button>
-          <button type="button" disabled={busy} onClick={() => onRemove(item, left, right)}>
+          <button type="button" className="btn btn--danger" disabled={busy} onClick={() => onRemove(item, left, right)}>
             Remove {nameOf(left)}
           </button>
-          <button type="button" disabled={busy} onClick={() => onRemove(item, right, left)}>
+          <button type="button" className="btn btn--danger" disabled={busy} onClick={() => onRemove(item, right, left)}>
             Remove {nameOf(right)}
           </button>
         </div>
-      ) : (
-        <p style={styles.muted}>
-          {item.status === "dismissed" ? "Marked not duplicates" : "Removed as a duplicate"} by{" "}
-          {item.decidedByName ?? "someone no longer here"} {shortTime(item.decidedAt)}
-          {item.removed &&
-            ` · ${item.removed.recordId === left.id ? nameOf(left) : nameOf(right)} removed at version ${item.removed.version}; its answers are kept with this decision`}
-        </p>
       )}
     </li>
   );
@@ -262,37 +273,56 @@ function DuplicatePanels() {
   };
 
   return (
-    <>
-      <div style={styles.tabs}>
-        {TABS.map((tab) => (
-          <button key={tab.status} onClick={() => reload(tab.status)} disabled={status === tab.status}>
-            {tab.label}
-          </button>
-        ))}
-        <button onClick={() => reload()} disabled={loading}>
+    <div className="stack">
+      <div className="toolbar">
+        <div className="segmented" role="group" aria-label="Duplicate status">
+          {TABS.map((tab) => (
+            <button
+              key={tab.status}
+              className="segmented__tab"
+              aria-pressed={status === tab.status}
+              onClick={() => reload(tab.status)}
+              disabled={status === tab.status}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        <button className="btn" onClick={() => reload()} disabled={loading}>
+          <Icon name="refresh" className="btn__icon" />
           {loading ? "Loading…" : "Refresh"}
         </button>
       </div>
 
-      {error && <p style={styles.notice("warn")}>{error}</p>}
+      {error && items.length > 0 && <p className="notice notice--warn">{error}</p>}
       {result && (
-        <p role={result.tone === "warn" ? "alert" : "status"} style={styles.notice(result.tone)}>
+        <p role={result.tone === "warn" ? "alert" : "status"} className={`notice notice--${result.tone}`}>
           {result.text}
         </p>
       )}
 
-      {loading && items.length === 0 ? (
-        <p style={styles.muted}>Loading…</p>
-      ) : items.length === 0 ? (
-        <p style={styles.muted}>
-          {status === "open"
-            ? "No possible duplicates waiting."
-            : status === "dismissed"
-              ? "No pairs marked not duplicates."
-              : "No duplicates removed."}
-        </p>
+      {items.length === 0 ? (
+        <section className="card">
+          {loading ? (
+            <StateMessage tone="loading" title="Loading possible duplicates…" />
+          ) : error ? (
+            <StateMessage tone="error" title="The list could not be loaded.">
+              {error}
+            </StateMessage>
+          ) : (
+            <StateMessage
+              title={
+                status === "open"
+                  ? "No possible duplicates waiting."
+                  : status === "dismissed"
+                    ? "No pairs marked not duplicates."
+                    : "No duplicates removed."
+              }
+            />
+          )}
+        </section>
       ) : (
-        <ul style={{ listStyle: "none", padding: 0 }}>
+        <ul className="list-reset stack stack--lg">
           {items.map((item) => (
             <PairCard
               key={item.id}
@@ -307,25 +337,25 @@ function DuplicatePanels() {
       )}
 
       {page.hasMore && (
-        <button onClick={loadMore} disabled={loading}>
-          Load more
-        </button>
+        <div>
+          <button className="btn" onClick={loadMore} disabled={loading}>
+            Load more
+          </button>
+        </div>
       )}
-    </>
+    </div>
   );
 }
 
 export default function DuplicateQueueScreen({ online }) {
   return (
-    <div style={styles.section}>
-      <h2>Possible duplicates</h2>
-      <p style={styles.muted}>
-        Households that look as if they were registered twice: the same phone number, or a
-        similar name within a few metres. Nothing was blocked when they were captured; you decide
-        here. This screen needs a connection — removing a record is a server-side decision and
-        cannot be queued offline.
-      </p>
-      {online ? <DuplicatePanels /> : <p style={styles.notice("warn")}>{OFFLINE_MESSAGE}</p>}
+    <div className="page">
+      <PageHeader
+        title="Possible duplicates"
+        onlineOnly
+        description="Households that look as if they were registered twice: the same phone number, or a similar name within a few metres. Nothing was blocked when they were captured; you decide here. This screen needs a connection — removing a record is a server-side decision and cannot be queued offline."
+      />
+      {online ? <DuplicatePanels /> : <StateMessage tone="offline" title={OFFLINE_MESSAGE} />}
     </div>
   );
 }

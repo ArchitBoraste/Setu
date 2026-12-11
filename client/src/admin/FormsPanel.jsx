@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { ApiError } from "../lib/api.js";
 import { shortTime } from "../lib/time.js";
 import FormFields from "../forms/FormFields.jsx";
@@ -10,7 +10,8 @@ import {
   publishFormDraft,
   saveFormDraft,
 } from "./adminService.js";
-import { describe, styles } from "./adminUi.js";
+import { describe } from "./adminUi.js";
+import { Icon, StateMessage } from "../console/ConsoleUi.jsx";
 import {
   FIELD_TYPE_LABELS,
   MATCH_ROLES,
@@ -38,29 +39,6 @@ import {
 // shows its answers next to the field each one concerns, and locks only what
 // can never be allowed: changing the key or type of a field an earlier version
 // published.
-
-const local = {
-  fieldCard: {
-    border: "1px solid #ddd",
-    borderRadius: 4,
-    padding: "0.5rem 0.75rem",
-    marginBottom: "0.5rem",
-    background: "#fcfcfc",
-    color: "#111",
-  },
-  fieldCardError: { borderColor: "#b91c1c" },
-  problem: { color: "#b91c1c", fontSize: 13, margin: "0.25rem 0 0" },
-  inline: { display: "flex", gap: "0.75rem", flexWrap: "wrap", alignItems: "center", fontSize: 14 },
-  preview: {
-    border: "1px dashed #999",
-    borderRadius: 4,
-    padding: "0.75rem",
-    marginTop: "0.75rem",
-    background: "#fff",
-    color: "#111",
-  },
-  code: { fontFamily: "monospace", fontSize: 13 },
-};
 
 const NO_ERRORS = { form: [], byUid: {} };
 
@@ -96,11 +74,11 @@ function describeRules(field, isFollowUp, matchRole = null) {
 
 function VersionFields({ definition }) {
   return (
-    <ol style={{ margin: "0.5rem 0 0", paddingLeft: "1.25rem", fontSize: 14 }}>
+    <ol className="version-fields">
       {definition.fields.map((field) => (
         <li key={field.key}>
-          {field.label} <span style={local.code}>({field.key})</span>{" "}
-          <span style={styles.muted}>
+          {field.label} <code>{field.key}</code>{" "}
+          <span className="muted">
             —{" "}
             {describeRules(
               field,
@@ -136,64 +114,54 @@ function FieldCard({
   const returning = !field.fixed && earlier;
 
   return (
-    <li style={{ ...local.fieldCard, ...(problems ? local.fieldCardError : {}) }}>
-      <div style={{ ...local.inline, justifyContent: "space-between" }}>
-        <strong>Question {index + 1}</strong>
-        <span style={local.inline}>
-          <button type="button" onClick={() => onMove(-1)} disabled={busy || index === 0}>
+    <li className={problems ? "field-card field-card--error" : "field-card"}>
+      <div className="field-card__head">
+        <span className="field-card__number">Question {index + 1}</span>
+        <span className="field-card__tools">
+          <button type="button" className="btn btn--ghost btn--sm" onClick={() => onMove(-1)} disabled={busy || index === 0}>
             Move up
           </button>
-          <button type="button" onClick={() => onMove(1)} disabled={busy || index === count - 1}>
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm"
+            onClick={() => onMove(1)}
+            disabled={busy || index === count - 1}
+          >
             Move down
           </button>
-          <button type="button" onClick={onRemove} disabled={busy || count === 1}>
+          <button type="button" className="btn btn--danger btn--sm" onClick={onRemove} disabled={busy || count === 1}>
             Remove
           </button>
         </span>
       </div>
 
-      <label style={styles.label}>
-        Label (what the worker reads)
-        <input
-          style={styles.field}
-          value={field.label}
-          onChange={(event) => {
-            const label = event.target.value;
-            set(field.keyTouched || field.fixed ? { label } : { label, key: suggestKey(label) });
-          }}
-        />
-      </label>
-
-      {field.fixed ? (
-        <p style={styles.muted}>
-          Key <span style={local.code}>{field.key}</span> — fixed: earlier versions
-          use it, so its key and type stay as they are.
-        </p>
-      ) : (
-        <label style={styles.label}>
-          Key (stored with every answer; cannot change once published)
+      <div className="form-grid">
+        <label className="form-field">
+          Label (what the worker reads)
           <input
-            style={{ ...styles.field, ...local.code }}
-            value={field.key}
-            onChange={(event) => set({ key: event.target.value, keyTouched: true })}
+            value={field.label}
+            onChange={(event) => {
+              const label = event.target.value;
+              set(field.keyTouched || field.fixed ? { label } : { label, key: suggestKey(label) });
+            }}
           />
         </label>
-      )}
-      {returning && (
-        <p style={styles.muted}>
-          Version {earlier.version} used this key for a {FIELD_TYPE_LABELS[earlier.type]} field.
-          It can only come back as one.
-        </p>
-      )}
 
-      <div style={local.inline}>
-        <label>
-          Type{" "}
-          <select
-            value={field.type}
-            disabled={field.fixed}
-            onChange={(event) => set({ type: event.target.value })}
-          >
+        {!field.fixed && (
+          <label className="form-field">
+            Key
+            <span className="form-field__hint">Stored with every answer; cannot change once published</span>
+            <input
+              className="mono"
+              value={field.key}
+              onChange={(event) => set({ key: event.target.value, keyTouched: true })}
+            />
+          </label>
+        )}
+
+        <label className="form-field">
+          Type
+          <select value={field.type} disabled={field.fixed} onChange={(event) => set({ type: event.target.value })}>
             {Object.entries(FIELD_TYPE_LABELS).map(([type, label]) => (
               <option key={type} value={type}>
                 {label}
@@ -201,152 +169,147 @@ function FieldCard({
             ))}
           </select>
         </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={field.required}
-            onChange={(event) => set({ required: event.target.checked })}
-          />{" "}
-          Required
-        </label>
       </div>
 
+      {field.fixed && (
+        <p className="muted">
+          Key <code>{field.key}</code> — fixed: earlier versions use it, so its key and type stay as
+          they are.
+        </p>
+      )}
+      {returning && (
+        <p className="muted">
+          Version {earlier.version} used this key for a {FIELD_TYPE_LABELS[earlier.type]} field.
+          It can only come back as one.
+        </p>
+      )}
+
       {field.type === "number" && (
-        <div style={{ ...local.inline, marginTop: "0.5rem" }}>
-          <label>
-            Minimum{" "}
-            <input
-              size={6}
-              inputMode="decimal"
-              value={field.min}
-              onChange={(event) => set({ min: event.target.value })}
-            />
+        <div className="form-grid">
+          <label className="form-field">
+            Minimum
+            <input inputMode="decimal" value={field.min} onChange={(event) => set({ min: event.target.value })} />
           </label>
-          <label>
-            Maximum{" "}
-            <input
-              size={6}
-              inputMode="decimal"
-              value={field.max}
-              onChange={(event) => set({ max: event.target.value })}
-            />
+          <label className="form-field">
+            Maximum
+            <input inputMode="decimal" value={field.max} onChange={(event) => set({ max: event.target.value })} />
           </label>
-          <label>
+          <label className="check">
             <input
               type="checkbox"
               checked={field.integer}
               onChange={(event) => set({ integer: event.target.checked })}
-            />{" "}
+            />
             Whole numbers only
           </label>
         </div>
       )}
 
       {field.type === "select" && (
-        <label style={{ ...styles.label, marginTop: "0.5rem" }}>
+        <label className="form-field">
           Options, one per line
-          <textarea
-            style={styles.field}
-            rows={4}
-            value={field.options}
-            onChange={(event) => set({ options: event.target.value })}
-          />
+          <textarea rows={4} value={field.options} onChange={(event) => set({ options: event.target.value })} />
         </label>
       )}
 
-      {field.type === "date" && (
-        <div style={{ ...local.inline, marginTop: "0.5rem" }}>
-          <label>
-            <input
-              type="checkbox"
-              checked={isFollowUp}
-              onChange={(event) => onFollowUp(event.target.checked)}
-            />{" "}
-            Follow-up date — workers see records listed by this date under Visits due
-          </label>
-        </div>
-      )}
-
-      {field.type === "location" && (
-        <p style={styles.muted}>
-          The worker presses Capture location and the phone&apos;s GPS answers. Works
-          offline; needs the app to be opened over https.
-        </p>
-      )}
-
-      {/* One card per role and one role per card; ticking another card moves
-          the role (setMatchField). Advisory: a match only ever asks. */}
-      {matchRolesFor(field.type).map((role) => (
-        <div key={role} style={{ ...local.inline, marginTop: "0.5rem" }}>
-          <label>
-            <input
-              type="checkbox"
-              checked={matchRole === role}
-              onChange={(event) => onMatch(role, event.target.checked)}
-            />{" "}
-            {MATCH_ROLES[role].label} — used to spot a household registered twice
-          </label>
-        </div>
-      ))}
-
       {field.type === "text" && (
-        <div style={{ ...local.inline, marginTop: "0.5rem" }}>
-          <label>
-            Maximum length{" "}
+        <div className="form-grid">
+          <label className="form-field">
+            Maximum length
             <input
-              size={6}
               inputMode="numeric"
               value={field.maxLength}
               onChange={(event) => set({ maxLength: event.target.value })}
             />
           </label>
-          <label>
+          <label className="check">
             <input
               type="checkbox"
               checked={field.multiline}
               onChange={(event) => set({ multiline: event.target.checked })}
-            />{" "}
+            />
             Several lines
           </label>
         </div>
       )}
 
       {field.type === "photo" && (
-        <div style={{ ...local.inline, marginTop: "0.5rem" }}>
-          <label>
-            Photos allowed (1–5){" "}
+        <div className="form-grid">
+          <label className="form-field">
+            Photos allowed (1–5)
+            <span className="form-field__hint">
+              Taken on the phone, compressed there, and uploaded when it syncs. Mark it sensitive for
+              photos of documents or faces.
+            </span>
             <input
-              size={3}
               inputMode="numeric"
               value={field.maxCount}
               onChange={(event) => set({ maxCount: event.target.value })}
             />
           </label>
-          <span style={{ fontSize: 13, opacity: 0.75 }}>
-            Taken on the phone, compressed there, and uploaded when it syncs. Mark it sensitive
-            for photos of documents or faces.
-          </span>
         </div>
       )}
 
-      {/* Sensitive: masked for supervisors and in exports unless someone
-          reveals it with a reason, which is logged. Locked once a published
-          version marked it, because the server refuses to unmark a key. */}
-      <div style={{ ...local.inline, marginTop: "0.5rem" }}>
-        <label>
+      {field.type === "location" && (
+        <p className="muted">
+          The worker presses Capture location and the phone&apos;s GPS answers. Works
+          offline; needs the app to be opened over https.
+        </p>
+      )}
+
+      <div className="stack">
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={field.required}
+            onChange={(event) => set({ required: event.target.checked })}
+          />
+          Required
+        </label>
+
+        {field.type === "date" && (
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={isFollowUp}
+              onChange={(event) => onFollowUp(event.target.checked)}
+            />
+            Follow-up date — workers see records listed by this date under Visits due
+          </label>
+        )}
+
+        {/* One card per role and one role per card; ticking another card moves
+            the role (setMatchField). Advisory: a match only ever asks. */}
+        {matchRolesFor(field.type).map((role) => (
+          <label key={role} className="check">
+            <input
+              type="checkbox"
+              checked={matchRole === role}
+              onChange={(event) => onMatch(role, event.target.checked)}
+            />
+            {MATCH_ROLES[role].label} — used to spot a household registered twice
+          </label>
+        ))}
+
+        {/* Sensitive: masked for supervisors and in exports unless someone
+            reveals it with a reason, which is logged. Locked once a published
+            version marked it, because the server refuses to unmark a key. */}
+        <label className="check">
           <input
             type="checkbox"
             checked={field.sensitive}
             disabled={earlier?.sensitive === true}
             onChange={(event) => set({ sensitive: event.target.checked })}
-          />{" "}
-          Sensitive — masked on supervisor screens and in exports; revealing it needs a reason
-          {earlier?.sensitive === true && ` (marked in version ${earlier.version}, stays marked)`}
+          />
+          <span>
+            Sensitive — masked on supervisor screens and in exports; revealing it needs a reason
+            {earlier?.sensitive === true && ` (marked in version ${earlier.version}, stays marked)`}
+          </span>
         </label>
       </div>
 
       {problems?.map((message) => (
-        <p key={message} role="alert" style={local.problem}>
+        <p key={message} role="alert" className="field-error">
           {message}
         </p>
       ))}
@@ -361,33 +324,39 @@ function FieldCard({
  */
 function ConsentSettings({ consent, onChange }) {
   const set = (patch) => onChange({ ...consent, ...patch });
+  const titleId = useId();
   return (
-    <fieldset style={{ ...local.preview, marginTop: "0.75rem" }}>
-      <legend>Consent</legend>
-      <label>
+    <section className="builder-section" role="group" aria-labelledby={titleId}>
+      <div>
+        <h3 className="builder-section__title" id={titleId}>
+          Consent
+        </h3>
+        <p className="builder-section__desc">
+          Part of this version: once published, the statement cannot be changed. A new
+          version with new wording asks again for every new record.
+        </p>
+      </div>
+      <label className="check">
         <input
           type="checkbox"
           checked={consent.required}
           onChange={(event) => set({ required: event.target.checked })}
-        />{" "}
-        Requires consent — the worker reads the statement below and records the
-        household&apos;s answer before anything is captured. A refusal saves nothing.
+        />
+        <span>
+          Requires consent — the worker reads the statement below and records the
+          household&apos;s answer before anything is captured. A refusal saves nothing.
+        </span>
       </label>
-      <label style={{ ...styles.label, marginTop: "0.5rem" }}>
+      <label className="form-field">
         Consent statement
         <textarea
-          style={styles.field}
           rows={4}
           value={consent.statement}
           onChange={(event) => set({ statement: event.target.value })}
           placeholder="What the worker reads to the household, in their language"
         />
       </label>
-      <p style={styles.muted}>
-        Part of this version: once published, the statement cannot be changed. A new
-        version with new wording asks again for every new record.
-      </p>
-    </fieldset>
+    </section>
   );
 }
 
@@ -401,11 +370,11 @@ function Preview({ editor }) {
   const [problems, setProblems] = useState(null);
 
   return (
-    <div style={local.preview}>
-      <strong>Preview — {editor.title || "(no title)"}</strong>
-      <p style={styles.muted}>
-        What a worker sees for version {editor.version}. Try it, then check the answers.
-      </p>
+    <div className="preview-frame stack">
+      <div>
+        <strong>Preview — {editor.title || "(no title)"}</strong>
+        <p className="muted">What a worker sees for version {editor.version}. Try it, then check the answers.</p>
+      </div>
       <FormFields
         definition={definition}
         values={values}
@@ -415,15 +384,17 @@ function Preview({ editor }) {
           setProblems(null);
         }}
       />
-      <div style={styles.row}>
+      <div className="form-actions">
         <button
           type="button"
+          className="btn"
           onClick={() => setProblems(checkAnswers(definition, toPayload(definition, values)))}
         >
           Check answers
         </button>
         <button
           type="button"
+          className="btn btn--ghost"
           onClick={() => {
             setValues({});
             setProblems(null);
@@ -433,7 +404,7 @@ function Preview({ editor }) {
         </button>
       </div>
       {problems && Object.keys(problems).length === 0 && (
-        <p role="status" style={styles.muted}>
+        <p role="status" className="notice notice--ok">
           These answers would be accepted.
         </p>
       )}
@@ -458,122 +429,142 @@ function DraftEditor({
   const setFields = (fields) => onChange({ ...editor, fields });
 
   return (
-    <div style={styles.form}>
-      <strong>
-        Draft of version {editor.version} · <span style={local.code}>{editor.formType}</span>
-      </strong>
+    <section className="card" aria-label={`Draft of version ${editor.version}`}>
+      <div className="card__header">
+        <div>
+          <h2 className="card__title">Draft of version {editor.version}</h2>
+          <p className="card__subtitle">
+            <code>{editor.formType}</code>
+          </p>
+        </div>
+        <span className={dirty ? "chip chip--pending" : "chip chip--approved"}>{dirty ? "Unsaved changes" : "Saved"}</span>
+      </div>
 
-      <label style={{ ...styles.label, marginTop: "0.5rem" }}>
-        Title
-        <input
-          style={styles.field}
-          value={editor.title}
-          onChange={(event) => onChange({ ...editor, title: event.target.value })}
-        />
-      </label>
+      <section className="builder-section">
+        <h3 className="builder-section__title">Basics</h3>
+        <label className="form-field">
+          Title
+          <input value={editor.title} onChange={(event) => onChange({ ...editor, title: event.target.value })} />
+        </label>
+      </section>
 
       <ConsentSettings
         consent={editor.consent ?? { required: false, statement: "" }}
         onChange={(consent) => onChange({ ...editor, consent })}
       />
 
-      {errors.form.map((message) => (
-        <p key={message} role="alert" style={local.problem}>
-          {message}
-        </p>
-      ))}
-
-      <ol style={{ listStyle: "none", padding: 0 }}>
-        {editor.fields.map((field, index) => (
-          <FieldCard
-            key={field.uid}
-            field={field}
-            index={index}
-            count={editor.fields.length}
-            keyTypes={keyTypes}
-            problems={errors.byUid[field.uid]}
-            busy={busy}
-            isFollowUp={editor.followUpUid === field.uid}
-            matchRole={
-              Object.keys(MATCH_ROLES).find((role) => editor.matchUids?.[role] === field.uid) ?? null
-            }
-            onChange={(next) => onChange(replaceField(editor, next))}
-            onFollowUp={(chosen) => onChange(setFollowUp(editor, field.uid, chosen))}
-            onMatch={(role, chosen) => onChange(setMatchField(editor, role, field.uid, chosen))}
-            onMove={(delta) => setFields(moveField(editor.fields, index, delta))}
-            onRemove={() => onChange(removeField(editor, field.uid))}
-          />
+      <section className="builder-section">
+        <div>
+          <h3 className="builder-section__title">Questions</h3>
+          <p className="builder-section__desc">In the order the worker sees them.</p>
+        </div>
+        {errors.form.map((message) => (
+          <p key={message} role="alert" className="field-error">
+            {message}
+          </p>
         ))}
-      </ol>
-      <button type="button" onClick={() => setFields([...editor.fields, newEditorField()])} disabled={busy}>
-        Add a question
-      </button>
+        <ol className="list-reset stack">
+          {editor.fields.map((field, index) => (
+            <FieldCard
+              key={field.uid}
+              field={field}
+              index={index}
+              count={editor.fields.length}
+              keyTypes={keyTypes}
+              problems={errors.byUid[field.uid]}
+              busy={busy}
+              isFollowUp={editor.followUpUid === field.uid}
+              matchRole={
+                Object.keys(MATCH_ROLES).find((role) => editor.matchUids?.[role] === field.uid) ?? null
+              }
+              onChange={(next) => onChange(replaceField(editor, next))}
+              onFollowUp={(chosen) => onChange(setFollowUp(editor, field.uid, chosen))}
+              onMatch={(role, chosen) => onChange(setMatchField(editor, role, field.uid, chosen))}
+              onMove={(delta) => setFields(moveField(editor.fields, index, delta))}
+              onRemove={() => onChange(removeField(editor, field.uid))}
+            />
+          ))}
+        </ol>
+        <div>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => setFields([...editor.fields, newEditorField()])}
+            disabled={busy}
+          >
+            Add a question
+          </button>
+        </div>
+      </section>
 
-      <Preview editor={editor} />
-
-      <div style={styles.row}>
-        <button type="button" onClick={onSave} disabled={busy || !dirty}>
-          {busy ? "Saving…" : dirty ? "Save draft" : "Saved"}
-        </button>
-        <button type="button" onClick={() => setConfirming("publish")} disabled={busy}>
-          Publish…
-        </button>
-        <button type="button" onClick={() => setConfirming("delete")} disabled={busy}>
-          Delete draft…
-        </button>
-        <button type="button" onClick={onClose} disabled={busy}>
-          Close
-        </button>
-      </div>
-      {dirty && (
-        <p style={styles.muted}>
-          Unsaved changes. They are lost if you close this or the connection drops.
-        </p>
-      )}
+      <section className="builder-section">
+        <h3 className="builder-section__title">Preview</h3>
+        <Preview editor={editor} />
+      </section>
 
       {confirming === "publish" && (
         // Inline, not window.confirm(), for RemoveAccountPanel's reasons: the
         // consequence needs saying, and a browser dialog is dismissed by reflex.
-        <div style={styles.confirm}>
-          <p style={{ margin: 0 }}>
-            Publish this as <strong>version {editor.version}</strong>? Every device gets it on
-            its next sync, and new records use it from then on. Records already captured keep
-            their own version. A published version can never be changed or deleted
-            {dirty ? "; your unsaved changes are saved first." : "."}
-          </p>
-          <div style={styles.row}>
-            <button
-              type="button"
-              onClick={async () => {
-                if (await onPublish()) setConfirming(null);
-              }}
-              disabled={busy}
-            >
-              {busy ? "Publishing…" : `Publish version ${editor.version}`}
-            </button>
-            <button type="button" onClick={() => setConfirming(null)} disabled={busy}>
-              Cancel
-            </button>
+        <div className="builder-section">
+          <div className="confirm confirm--accent">
+            <p>
+              Publish this as <strong>version {editor.version}</strong>? Every device gets it on
+              its next sync, and new records use it from then on. Records already captured keep
+              their own version. A published version can never be changed or deleted
+              {dirty ? "; your unsaved changes are saved first." : "."}
+            </p>
+            <div className="form-actions">
+              <button
+                type="button"
+                className="btn btn--primary"
+                onClick={async () => {
+                  if (await onPublish()) setConfirming(null);
+                }}
+                disabled={busy}
+              >
+                {busy ? "Publishing…" : `Publish version ${editor.version}`}
+              </button>
+              <button type="button" className="btn" onClick={() => setConfirming(null)} disabled={busy}>
+                Cancel
+              </button>
+            </div>
           </div>
         </div>
       )}
 
       {confirming === "delete" && (
-        <div style={styles.confirm}>
-          <p style={{ margin: 0 }}>
-            Delete this draft? It has never reached a device, so no records are affected.
-          </p>
-          <div style={styles.row}>
-            <button type="button" onClick={onDelete} disabled={busy}>
-              Delete draft
-            </button>
-            <button type="button" onClick={() => setConfirming(null)} disabled={busy}>
-              Cancel
-            </button>
+        <div className="builder-section">
+          <div className="confirm">
+            <p>Delete this draft? It has never reached a device, so no records are affected.</p>
+            <div className="form-actions">
+              <button type="button" className="btn btn--danger-solid" onClick={onDelete} disabled={busy}>
+                Delete draft
+              </button>
+              <button type="button" className="btn" onClick={() => setConfirming(null)} disabled={busy}>
+                Cancel
+              </button>
+            </div>
           </div>
         </div>
       )}
-    </div>
+
+      <div className="builder-actions">
+        <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>
+          Close
+        </button>
+        <button type="button" className="btn btn--danger" onClick={() => setConfirming("delete")} disabled={busy}>
+          Delete draft…
+        </button>
+        <span className="builder-actions__spacer" />
+        {dirty && <span className="muted">Unsaved changes. They are lost if you close this or the connection drops.</span>}
+        <button type="button" className="btn" onClick={onSave} disabled={busy || !dirty}>
+          {busy ? "Saving…" : dirty ? "Save draft" : "Saved"}
+        </button>
+        <button type="button" className="btn btn--primary" onClick={() => setConfirming("publish")} disabled={busy}>
+          Publish…
+        </button>
+      </div>
+    </section>
   );
 }
 
@@ -583,32 +574,49 @@ function FormTypeCard({ formType, versions, busy, viewing, onView, onNewVersion,
   const latest = published[published.length - 1];
 
   return (
-    <li style={styles.card}>
-      <strong>{latest?.title ?? draft?.title ?? formType}</strong>{" "}
-      <span style={{ ...styles.muted, ...local.code }}>{formType}</span>
-      <ul style={{ listStyle: "none", padding: 0, margin: "0.5rem 0 0" }}>
-        {published.map((def) => (
-          <li key={def.id} style={{ marginBottom: "0.25rem" }}>
-            Version {def.version}
-            {def === latest && " (used for new records)"}{" "}
-            <span style={styles.muted}>
-              · {def.fields.length} questions · published {shortTime(def.publishedAt) ?? "—"} ·{" "}
-              {def.createdByName ?? "built into the app"}
-            </span>{" "}
-            <button type="button" onClick={() => onView(def.id)}>
-              {viewing === def.id ? "Hide" : "View"}
-            </button>
-            {viewing === def.id && <VersionFields definition={def} />}
-          </li>
-        ))}
-      </ul>
-      <div style={styles.row}>
+    <li className="card">
+      <div className="card__header">
+        <div>
+          <h2 className="card__title">{latest?.title ?? draft?.title ?? formType}</h2>
+          <p className="card__subtitle">
+            <code>{formType}</code> · {published.length} published{" "}
+            {published.length === 1 ? "version" : "versions"}
+          </p>
+        </div>
+        {draft && <span className="chip chip--pending">Draft of version {draft.version}</span>}
+      </div>
+      <div className="card__body">
+        <ul className="list-reset version-list">
+          {published.map((def) => (
+            <li key={def.id} className="version-row">
+              <div className="version-row__main">
+                <strong>Version {def.version}</strong>{" "}
+                {def === latest && <span className="chip chip--approved">Used for new records</span>}
+                <div className="cell-meta">
+                  {def.fields.length} questions · published {shortTime(def.publishedAt) ?? "—"} ·{" "}
+                  {def.createdByName ?? "built into the app"}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                aria-expanded={viewing === def.id}
+                onClick={() => onView(def.id)}
+              >
+                {viewing === def.id ? "Hide" : "View"}
+              </button>
+              {viewing === def.id && <VersionFields definition={def} />}
+            </li>
+          ))}
+        </ul>
+      </div>
+      <div className="card__footer">
         {draft ? (
-          <button type="button" onClick={() => onEdit(draft)} disabled={busy}>
+          <button type="button" className="btn btn--primary" onClick={() => onEdit(draft)} disabled={busy}>
             Edit draft of version {draft.version}
           </button>
         ) : (
-          <button type="button" onClick={() => onNewVersion(formType)} disabled={busy || !latest}>
+          <button type="button" className="btn" onClick={() => onNewVersion(formType)} disabled={busy || !latest}>
             New version (copy of version {latest?.version})
           </button>
         )}
@@ -761,25 +769,35 @@ export default function FormsPanel() {
 
   if (loadError) {
     return (
-      <>
-        <p style={styles.notice("warn")}>{describe(loadError)}</p>
-        <button onClick={reload}>Try again</button>
-      </>
+      <section className="card">
+        <StateMessage
+          tone="error"
+          title="The forms could not be loaded."
+          action={
+            <button className="btn" onClick={reload}>
+              Try again
+            </button>
+          }
+        >
+          {describe(loadError)}
+        </StateMessage>
+      </section>
     );
   }
-  if (!definitions) return <p style={styles.muted}>Loading…</p>;
+  if (!definitions) {
+    return (
+      <section className="card">
+        <StateMessage tone="loading" title="Loading forms…" />
+      </section>
+    );
+  }
 
   const formTypes = [...new Set(definitions.map((def) => def.formType))];
 
   return (
     <>
-      <p style={styles.muted}>
-        Each change to a form is a new version. Records keep the version they were captured
-        with, so old records stay readable and editable after a form changes.
-      </p>
-
       {notice && (
-        <p role={notice.tone === "warn" ? "alert" : "status"} style={styles.notice(notice.tone)}>
+        <p role={notice.tone === "warn" ? "alert" : "status"} className={`notice notice--${notice.tone}`}>
           {notice.text}
         </p>
       )}
@@ -802,15 +820,21 @@ export default function FormsPanel() {
         />
       ) : (
         <>
-          <div style={styles.row}>
-            <button type="button" onClick={reload} disabled={busy}>
+          <div className="toolbar">
+            <span className="muted">
+              {formTypes.length} {formTypes.length === 1 ? "form" : "forms"}
+            </span>
+            <button type="button" className="btn" onClick={reload} disabled={busy}>
+              <Icon name="refresh" className="btn__icon" />
               Refresh
             </button>
           </div>
           {formTypes.length === 0 ? (
-            <p style={styles.muted}>No forms yet.</p>
+            <section className="card">
+              <StateMessage title="No forms yet." />
+            </section>
           ) : (
-            <ul style={{ listStyle: "none", padding: 0, marginTop: "0.5rem" }}>
+            <ul className="list-reset stack stack--lg">
               {formTypes.map((formType) => (
                 <FormTypeCard
                   key={formType}

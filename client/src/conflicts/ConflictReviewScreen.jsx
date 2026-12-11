@@ -9,10 +9,10 @@ import CompareGrid from "../components/CompareGrid.jsx";
 import AnswerValue from "../forms/AnswerValue.jsx";
 import RevealField from "../masking/RevealField.jsx";
 import { listConflicts, resolveConflict } from "./conflictService.js";
+import { Icon, PageHeader, StateMessage } from "../console/ConsoleUi.jsx";
 
-// Temporary review screen, matching the rest of the app: minimal inline
-// styling, enough to prove the decision path works end to end. A teammate
-// builds the real UI later.
+// The conflict queue in the supervisor console (styles/console.css): each
+// conflict's two versions side by side, and the decision about them.
 //
 // Labels and values come from the form definitions the device holds, each
 // copy read with the version it was captured under. This screen is online, so
@@ -23,65 +23,11 @@ import { listConflicts, resolveConflict } from "./conflictService.js";
 // DRAW. What keeps a field worker out is requireRole on every route this calls,
 // read from the verified JWT. A bundle is not a permission.
 
-const styles = {
-  section: { marginTop: "2rem", borderTop: "1px solid #ddd", paddingTop: "1rem" },
-  muted: { color: "#666", fontSize: 14 },
-  error: { color: "crimson" },
-  tabs: { display: "flex", gap: "0.5rem", margin: "0.5rem 0" },
-  card: {
-    border: "1px solid #ddd",
-    borderRadius: 4,
-    padding: "0.75rem",
-    marginBottom: "0.75rem",
-  },
-  compare: {
-    display: "grid",
-    gridTemplateColumns: "10rem 1fr 1fr",
-    gap: "0.25rem 0.75rem",
-    fontSize: 13,
-    marginTop: "0.5rem",
-    padding: "0.5rem",
-    background: "#fafafa",
-    color: "#111",
-    border: "1px solid #eee",
-  },
-  mergeGrid: {
-    display: "grid",
-    gridTemplateColumns: "10rem 1fr 1fr",
-    gap: "0.35rem 0.75rem",
-    fontSize: 13,
-    marginTop: "0.5rem",
-    padding: "0.5rem",
-    background: "#fffbeb",
-    color: "#111",
-    border: "1px solid #b45309",
-  },
-  head: { fontWeight: 600 },
-  differs: { background: "#fff1f2" },
-  notice: (tone) => ({
-    padding: "0.5rem 0.75rem",
-    borderRadius: 4,
-    fontSize: 14,
-    border: `1px solid ${tone === "warn" ? "#b45309" : "#ccc"}`,
-    background: tone === "warn" ? "#fffbeb" : "#f6f6f6",
-    color: "#111",
-  }),
-  chosen: { outline: "2px solid #b45309" },
-  // Explicit colours, not the browser's button defaults. Under a dark colour
-  // scheme the default button text is light, and on the light tint marking a
-  // differing field the value became invisible — a supervisor choosing between
-  // two answers could not read either of them.
-  pick: { background: "#fff", color: "#111", border: "1px solid #ccc" },
-  confirm: {
-    marginTop: "0.75rem",
-    padding: "0.75rem 1rem",
-    border: "1px solid #b91c1c",
-    borderRadius: 4,
-    background: "#fef2f2",
-    color: "#111",
-    fontSize: 14,
-  },
-  danger: { color: "#7f1d1d" },
+// How each decision reads on a resolved conflict.
+const RESOLUTION_LABEL = {
+  kept_server: "kept the server's version",
+  kept_client: "kept the worker's version",
+  merged: "merged field by field",
 };
 
 // UUIDs are unreadable at full length and a supervisor only ever needs to tell
@@ -165,69 +111,68 @@ function VersionCompare({ conflict, definitions }) {
   const differs = conflictDiffers(conflict);
   const masked = maskedKeysOf(conflict);
 
-  return (
-    <div style={styles.compare}>
-      <span style={styles.head} />
-      <span style={styles.head}>On the server (v{current.version})</span>
-      <span style={styles.head}>The worker&apos;s copy</span>
+  const mark = (key) => (differs.has(key) ? " is-different" : "");
 
-      <span style={styles.muted}>Captured by</span>
-      <span>
+  return (
+    <div className="compare-grid">
+      <span className="compare-grid__head">Field</span>
+      <span className="compare-grid__head compare-grid__head--server">Server version (v{current.version})</span>
+      <span className="compare-grid__head compare-grid__head--worker">Worker&apos;s version</span>
+
+      <span className="compare-grid__label">Captured by</span>
+      <span className="compare-grid__meta">
         {current.capturedByName} · {deviceLabel(current)}
       </span>
-      <span>
+      <span className="compare-grid__meta">
         {submitted.byName} · {deviceLabel(submitted)}
       </span>
 
       {/* Workers in one area now change each other's records, so the person
           whose version the worker's copy collided with is usually not the one
           who captured the household. */}
-      <span style={styles.muted}>Last change by</span>
-      <span>{current.updatedByName ?? "not recorded"}</span>
-      <span>{submitted.byName}</span>
+      <span className="compare-grid__label">Last change by</span>
+      <span className="compare-grid__meta">{current.updatedByName ?? "not recorded"}</span>
+      <span className="compare-grid__meta">{submitted.byName}</span>
 
-      <span style={styles.muted}>When</span>
-      <span>{shortTime(current.updatedAt) ?? "—"}</span>
+      <span className="compare-grid__label">When</span>
+      <span className="compare-grid__meta">{shortTime(current.updatedAt) ?? "—"}</span>
       {/* "Received", not "captured": record_conflicts stores when the push was
           refused, not when the worker sat with the family. Labelling it as a
           capture time would be a claim this screen cannot support. */}
-      <span>{shortTime(submitted.receivedAt) ?? "—"} (received)</span>
+      <span className="compare-grid__meta">{shortTime(submitted.receivedAt) ?? "—"} (received)</span>
 
-      <span style={styles.muted}>Version</span>
-      <span>v{current.version}</span>
-      <span>
+      <span className="compare-grid__label">Version</span>
+      <span className="compare-grid__meta">v{current.version}</span>
+      <span className="compare-grid__meta">
         edited from v{submitted.baseVersion}, collided with v
         {submitted.collidedWithVersion}
       </span>
 
       {/* Two copies may come from two versions of the form. Shown, because it
           explains a field that one side has and the other never asked. */}
-      <span style={styles.muted}>Form version</span>
-      <span>v{current.formVersion}</span>
-      <span>v{submitted.formVersion}</span>
+      <span className="compare-grid__label">Form version</span>
+      <span className="compare-grid__meta">v{current.formVersion}</span>
+      <span className="compare-grid__meta">v{submitted.formVersion}</span>
 
-      {rows.map(({ key, label, field }) => {
-        const tint = differs.has(key) ? styles.differs : undefined;
-        return (
-          <Fragment key={key}>
-            <span style={styles.muted}>{label}</span>
-            <span style={tint}>
-              {masked.has(key) ? (
-                maskedCell(conflict, key, field, current.payload?.[key] ?? null, true)
-              ) : (
-                <AnswerValue field={field} value={current.payload?.[key] ?? null} recordId={conflict.recordId} />
-              )}
-            </span>
-            <span style={tint}>
-              {masked.has(key) ? (
-                maskedCell(conflict, key, field, submitted.payload?.[key] ?? null, false)
-              ) : (
-                <AnswerValue field={field} value={submitted.payload?.[key] ?? null} recordId={conflict.recordId} />
-              )}
-            </span>
-          </Fragment>
-        );
-      })}
+      {rows.map(({ key, label, field }) => (
+        <Fragment key={key}>
+          <span className={`compare-grid__label${mark(key)}`}>{label}</span>
+          <span className={`compare-grid__cell${mark(key)}`}>
+            {masked.has(key) ? (
+              maskedCell(conflict, key, field, current.payload?.[key] ?? null, true)
+            ) : (
+              <AnswerValue field={field} value={current.payload?.[key] ?? null} recordId={conflict.recordId} />
+            )}
+          </span>
+          <span className={`compare-grid__cell${mark(key)}`}>
+            {masked.has(key) ? (
+              maskedCell(conflict, key, field, submitted.payload?.[key] ?? null, false)
+            ) : (
+              <AnswerValue field={field} value={submitted.payload?.[key] ?? null} recordId={conflict.recordId} />
+            )}
+          </span>
+        </Fragment>
+      ))}
 
       {(current.deletedAt || submitted.deleted === true) && (
         <Fragment>
@@ -236,11 +181,11 @@ function VersionCompare({ conflict, definitions }) {
               least afford to miss in a column of field values. The worker's
               side has three answers, not two: "not recorded" is shown as such,
               because it is what stops keep-worker from restoring. */}
-          <span style={styles.muted}>Deleted</span>
-          <span style={styles.differs}>
+          <span className="compare-grid__label is-different">Deleted</span>
+          <span className="compare-grid__cell is-different">
             {current.deletedAt ? `yes, ${shortTime(current.deletedAt)}` : "no"}
           </span>
-          <span style={styles.differs}>
+          <span className="compare-grid__cell is-different">
             {submitted.deleted === true
               ? "yes — this copy deletes the record"
               : submitted.deleted === false
@@ -304,13 +249,9 @@ function ReplacementPreview({
   const fieldsPhrase = `${count} ${count === 1 ? "field" : "fields"}`;
 
   return (
-    <div style={styles.confirm}>
-      <p style={{ margin: 0 }}>
-        <strong>
-          {resolution === "kept_client"
-            ? "Keep the worker's version?"
-            : "Save this merged version?"}
-        </strong>
+    <div className="confirm">
+      <p className="confirm__title">
+        {resolution === "kept_client" ? "Keep the worker's version?" : "Save this merged version?"}
       </p>
 
       {count === 0 ? (
@@ -334,14 +275,14 @@ function ReplacementPreview({
       )}
 
       {deletes && (
-        <p style={styles.danger}>
+        <p className="danger-text">
           This also <strong>deletes the record</strong>: the worker&apos;s copy was a
           deletion, and keeping it removes the household from the register.
         </p>
       )}
 
       {restores && (
-        <p style={styles.danger}>
+        <p className="danger-text">
           {/* Stated as plainly as a deletion, because it is the same size of
               decision in the other direction: a household the server removed
               goes back into the register. If it was removed because the family
@@ -353,7 +294,7 @@ function ReplacementPreview({
       )}
 
       {staysDeleted && (
-        <p style={styles.muted}>
+        <p className="muted">
           {keepingWorker && submitted.deleted === null
             ? "This record is deleted on the server and stays deleted: whether the worker's copy was a deletion was not recorded, so keeping it cannot restore the record."
             : keepingWorker
@@ -366,13 +307,13 @@ function ReplacementPreview({
         </p>
       )}
 
-      <p style={styles.muted}>
+      <p className="muted">
         The replaced version is kept with this conflict and stays readable in the
         Resolved tab.
       </p>
 
-      <p style={{ marginBottom: 0 }}>
-        <button onClick={onConfirm} disabled={busy}>
+      <div className="form-actions">
+        <button className={deletes ? "btn btn--danger-solid" : "btn btn--primary"} onClick={onConfirm} disabled={busy}>
           {deletes
             ? "Keep the worker's version and delete the record"
             : restores
@@ -380,11 +321,11 @@ function ReplacementPreview({
               : count === 0
               ? "Confirm"
               : `Replace ${fieldsPhrase}`}
-        </button>{" "}
-        <button onClick={onBack} disabled={busy}>
+        </button>
+        <button className="btn" onClick={onBack} disabled={busy}>
           Go back
         </button>
-      </p>
+      </div>
     </div>
   );
 }
@@ -404,7 +345,7 @@ function ReplacedByDecision({ conflict, definitions }) {
     // Resolved before migration 002. Said plainly rather than rendered as an
     // empty comparison, which would read as "nothing was replaced".
     return (
-      <p style={styles.muted}>
+      <p className="muted">
         The version this decision replaced was not kept — it was resolved before
         replaced versions were recorded, and that content cannot be recovered.
       </p>
@@ -413,7 +354,7 @@ function ReplacedByDecision({ conflict, definitions }) {
 
   return (
     <>
-      <p style={styles.muted}>This decision replaced version v{conflict.superseded.version}:</p>
+      <p className="muted">This decision replaced version v{conflict.superseded.version}:</p>
       <CompareGrid
         leftLabel={`Replaced (v${conflict.superseded.version})`}
         rightLabel={`Now (v${conflict.current.version})`}
@@ -473,48 +414,60 @@ function MergeEditor({ conflict, definitions, onCancel, onSubmit, busy, locked }
     );
 
   return (
-    <div>
-      <p style={styles.muted}>
+    <div className="stack">
+      <p className="muted">
         Choose a side for each field. Fields the two versions disagree about are
-        tinted; the rest are identical either way. The merged record stays on form
+        marked Changed; the rest are identical either way. The merged record stays on form
         version {current.formVersion}. A sensitive answer shows masked here; the
         server keeps the real answer from the side you pick.
       </p>
 
-      <div style={styles.mergeGrid}>
-        <span style={styles.head} />
-        <span style={styles.head}>Server (v{current.version})</span>
-        <span style={styles.head}>Worker</span>
+      <div className="compare-grid compare-grid--merge">
+        <span className="compare-grid__head">Field</span>
+        <span className="compare-grid__head compare-grid__head--server">Server version (v{current.version})</span>
+        <span className="compare-grid__head compare-grid__head--worker">Worker&apos;s version</span>
 
         {rows.map(({ key, label, field }) => {
-          const tint = differs.has(key) ? styles.differs : undefined;
+          const mark = differs.has(key) ? " is-different" : "";
           const pick = picks[key];
           return (
             <Fragment key={key}>
-              <span style={styles.muted}>{label}</span>
-              <button
-                type="button"
-                style={{ ...styles.pick, ...tint, ...(pick === "server" ? styles.chosen : {}) }}
-                onClick={() => setPicks((p) => ({ ...p, [key]: "server" }))}
-                disabled={frozen}
-              >
-                {formatValue(field, current.payload?.[key] ?? null)}
-              </button>
-              <button
-                type="button"
-                style={{ ...styles.pick, ...tint, ...(pick === "worker" ? styles.chosen : {}) }}
-                onClick={() => setPicks((p) => ({ ...p, [key]: "worker" }))}
-                disabled={frozen}
-              >
-                {formatValue(field, submitted.payload?.[key] ?? null)}
-              </button>
+              <span className={`compare-grid__label${mark}`}>{label}</span>
+              <span className={`compare-grid__cell${mark}`}>
+                <button
+                  type="button"
+                  className="pick"
+                  aria-pressed={pick === "server"}
+                  onClick={() => setPicks((p) => ({ ...p, [key]: "server" }))}
+                  disabled={frozen}
+                >
+                  {formatValue(field, current.payload?.[key] ?? null)}
+                  <span className="pick__mark" aria-hidden="true">
+                    ✓ Chosen
+                  </span>
+                </button>
+              </span>
+              <span className={`compare-grid__cell${mark}`}>
+                <button
+                  type="button"
+                  className="pick"
+                  aria-pressed={pick === "worker"}
+                  onClick={() => setPicks((p) => ({ ...p, [key]: "worker" }))}
+                  disabled={frozen}
+                >
+                  {formatValue(field, submitted.payload?.[key] ?? null)}
+                  <span className="pick__mark" aria-hidden="true">
+                    ✓ Chosen
+                  </span>
+                </button>
+              </span>
             </Fragment>
           );
         })}
       </div>
 
       {dropped.length > 0 && (
-        <p style={styles.danger}>
+        <p className="danger-text">
           The worker also answered{" "}
           <strong>{dropped.map(({ label }) => label).join(", ")}</strong>, which form version{" "}
           {current.formVersion} does not ask, so a merge cannot keep{" "}
@@ -524,14 +477,14 @@ function MergeEditor({ conflict, definitions, onCancel, onSubmit, busy, locked }
       )}
 
       {!locked && (
-        <p>
-          <button onClick={() => onSubmit(build(), picks)} disabled={busy}>
+        <div className="form-actions">
+          <button className="btn btn--primary" onClick={() => onSubmit(build(), picks)} disabled={busy}>
             Save merged version
-          </button>{" "}
-          <button onClick={onCancel} disabled={busy}>
+          </button>
+          <button className="btn" onClick={onCancel} disabled={busy}>
             Cancel
           </button>
-        </p>
+        </div>
       )}
     </div>
   );
@@ -548,74 +501,83 @@ function ConflictCard({ conflict, catalog, onResolve, busy, merging, onMerge, on
     onResolve(conflict, pending.resolution, pending.payload, pending.picks);
 
   return (
-    <li style={styles.card}>
-      <strong>{summarise(conflict.current.payload, definitions.current)}</strong>{" "}
-      <span style={styles.muted}>
-        {conflict.areaName ? `${conflict.areaName} · ` : ""}
-        record {conflict.shortCode ?? short(conflict.recordId)} · {conflict.submitted.formType} · raised{" "}
-        {shortTime(conflict.createdAt)}
-      </span>
+    <li className="card">
+      <div className="card__header">
+        <div>
+          <h2 className="card__title">{summarise(conflict.current.payload, definitions.current)}</h2>
+          <p className="card__subtitle">
+            <span className="code">{conflict.shortCode ?? short(conflict.recordId)}</span> ·{" "}
+            {conflict.areaName ? `${conflict.areaName} · ` : ""}
+            {conflict.submitted.formType} · raised {shortTime(conflict.createdAt)}
+          </p>
+        </div>
+        <span className={open ? "chip chip--conflict" : "chip chip--approved"}>{open ? "Open conflict" : "Resolved"}</span>
+      </div>
 
-      {!open && (
-        <p style={styles.muted}>
-          {/* Resolved conflicts stay listed rather than disappearing. The losing
-              payload is the audit trail for a decision taken about someone's
-              data, and a decision nobody can look at afterwards is not much of a
-              record. */}
-          Resolved as <strong>{conflict.resolution}</strong> by{" "}
-          {conflict.resolvedBy?.name ?? "a supervisor"} at{" "}
-          {shortTime(conflict.resolvedAt)} (server time). Both versions are kept
-          below.
-        </p>
-      )}
+      <div className="card__body">
+        {!open && (
+          <p className="muted">
+            {/* Resolved conflicts stay listed rather than disappearing. The losing
+                payload is the audit trail for a decision taken about someone's
+                data, and a decision nobody can look at afterwards is not much of a
+                record. */}
+            Resolved: <strong>{RESOLUTION_LABEL[conflict.resolution] ?? conflict.resolution}</strong>, by{" "}
+            {conflict.resolvedBy?.name ?? "a supervisor"} at{" "}
+            {shortTime(conflict.resolvedAt)} (server time). Both versions are kept
+            below.
+          </p>
+        )}
 
-      <VersionCompare conflict={conflict} definitions={definitions} />
+        <VersionCompare conflict={conflict} definitions={definitions} />
 
-      {!open && <ReplacedByDecision conflict={conflict} definitions={definitions} />}
+        {!open && <ReplacedByDecision conflict={conflict} definitions={definitions} />}
+
+        {open && merging && (
+          <MergeEditor
+            conflict={conflict}
+            definitions={definitions}
+            busy={busy}
+            locked={pending !== null}
+            onCancel={onCancelMerge}
+            onSubmit={(payload, picks) => setPending({ resolution: "merged", payload, picks })}
+          />
+        )}
+
+        {open && pending && (
+          <ReplacementPreview
+            conflict={conflict}
+            definitions={definitions}
+            resolution={pending.resolution}
+            // What the record's answers will be afterwards: the worker's copy
+            // whole, or the supervisor's assembled merge.
+            result={pending.payload ?? conflict.submitted.payload}
+            picks={pending.picks}
+            busy={busy}
+            onConfirm={confirmPending}
+            onBack={() => setPending(null)}
+          />
+        )}
+      </div>
 
       {open && !merging && !pending && (
-        <p>
+        <div className="card__footer">
+          <span className="card__footer-label">Resolve</span>
           {/* Straight through: kept_server writes nothing, so there is nothing
               to preview and nothing it could replace. */}
-          <button onClick={() => onResolve(conflict, "kept_server")} disabled={busy}>
+          <button className="btn" onClick={() => onResolve(conflict, "kept_server")} disabled={busy}>
             Keep the server&apos;s version
-          </button>{" "}
+          </button>
           <button
+            className="btn"
             onClick={() => setPending({ resolution: "kept_client", payload: undefined })}
             disabled={busy}
           >
             Keep the worker&apos;s version
-          </button>{" "}
-          <button onClick={() => onMerge(conflict)} disabled={busy}>
+          </button>
+          <button className="btn btn--primary" onClick={() => onMerge(conflict)} disabled={busy}>
             Merge field by field
           </button>
-        </p>
-      )}
-
-      {open && merging && (
-        <MergeEditor
-          conflict={conflict}
-          definitions={definitions}
-          busy={busy}
-          locked={pending !== null}
-          onCancel={onCancelMerge}
-          onSubmit={(payload, picks) => setPending({ resolution: "merged", payload, picks })}
-        />
-      )}
-
-      {open && pending && (
-        <ReplacementPreview
-          conflict={conflict}
-          definitions={definitions}
-          resolution={pending.resolution}
-          // What the record's answers will be afterwards: the worker's copy
-          // whole, or the supervisor's assembled merge.
-          result={pending.payload ?? conflict.submitted.payload}
-          picks={pending.picks}
-          busy={busy}
-          onConfirm={confirmPending}
-          onBack={() => setPending(null)}
-        />
+        </div>
       )}
     </li>
   );
@@ -716,40 +678,64 @@ export default function ConflictReviewScreen() {
   }
 
   return (
-    <div style={styles.section}>
-      <h2>Conflicts</h2>
-      <p style={styles.muted}>
-        {/* Said plainly and up front, because it is the one place in the app
-            where this is true, and a supervisor who discovers it by pressing a
-            button in a village with no signal has been misled by the rest. */}
-        Two devices changed the same record. Both versions are kept until someone
-        decides. This screen needs a connection — deciding is a server-side write
-        and cannot be queued offline.
-      </p>
+    <div className="page">
+      <PageHeader
+        title="Conflicts"
+        onlineOnly
+        // Said plainly and up front, because it is the one place in the app
+        // where this is true, and a supervisor who discovers it by pressing a
+        // button in a village with no signal has been misled by the rest.
+        description="Two devices changed the same record. Both versions are kept until someone decides. This screen needs a connection — deciding is a server-side write and cannot be queued offline."
+      />
 
-      <div style={styles.tabs}>
-        <button onClick={() => reload("open")} disabled={status === "open"}>
-          Open
-        </button>
-        <button onClick={() => reload("resolved")} disabled={status === "resolved"}>
-          Resolved
-        </button>
-        <button onClick={() => reload()} disabled={loading}>
+      <div className="toolbar">
+        <div className="segmented" role="group" aria-label="Conflict status">
+          <button
+            className="segmented__tab"
+            aria-pressed={status === "open"}
+            onClick={() => reload("open")}
+            disabled={status === "open"}
+          >
+            Open
+          </button>
+          <button
+            className="segmented__tab"
+            aria-pressed={status === "resolved"}
+            onClick={() => reload("resolved")}
+            disabled={status === "resolved"}
+          >
+            Resolved
+          </button>
+        </div>
+        <button className="btn" onClick={() => reload()} disabled={loading}>
+          <Icon name="refresh" className="btn__icon" />
           {loading ? "Loading…" : "Refresh"}
         </button>
       </div>
 
-      {error && <p style={styles.notice("warn")}>{error}</p>}
-      {result && <p style={styles.notice()}>{result}</p>}
-
-      {loading && conflicts.length === 0 ? (
-        <p style={styles.muted}>Loading…</p>
-      ) : conflicts.length === 0 ? (
-        <p style={styles.muted}>
-          {status === "open" ? "Nothing waiting to be decided." : "Nothing resolved yet."}
+      {error && conflicts.length > 0 && <p className="notice notice--warn">{error}</p>}
+      {result && (
+        <p role="status" className="notice notice--ok">
+          {result}
         </p>
+      )}
+
+      {conflicts.length === 0 ? (
+        <section className="card">
+          {loading ? (
+            <StateMessage tone="loading" title="Loading conflicts…" />
+          ) : error ? (
+            <StateMessage tone="error" title="The conflicts could not be loaded.">
+              {error}
+            </StateMessage>
+          ) : (
+            <StateMessage title={status === "open" ? "Nothing waiting to be decided." : "Nothing resolved yet."}>
+              {status === "open" ? "When two devices change the same record, both versions wait here." : null}
+            </StateMessage>
+          )}
+        </section>
       ) : (
-        <ul style={{ listStyle: "none", padding: 0 }}>
+        <ul className="list-reset stack stack--lg">
           {conflicts.map((conflict) => (
             <ConflictCard
               key={conflict.id}
@@ -766,9 +752,11 @@ export default function ConflictReviewScreen() {
       )}
 
       {page.hasMore && (
-        <button onClick={loadMore} disabled={loading}>
-          Load more
-        </button>
+        <div>
+          <button className="btn" onClick={loadMore} disabled={loading}>
+            Load more
+          </button>
+        </div>
       )}
     </div>
   );

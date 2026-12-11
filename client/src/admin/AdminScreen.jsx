@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { NetworkError } from "../lib/api.js";
 import { normalisePhoneInput } from "../lib/phone.js";
 import { shortTime } from "../lib/time.js";
@@ -13,12 +13,13 @@ import {
   updateUser,
 } from "./adminService.js";
 import { BBOX_FIELDS, bboxToForm, formToBbox, mapPackCommand } from "./mapPackCommand.js";
-import { OFFLINE_MESSAGE, describe, styles } from "./adminUi.js";
+import { OFFLINE_MESSAGE, describe } from "./adminUi.js";
 import FormsPanel from "./FormsPanel.jsx";
+import { Icon, PageHeader, StateMessage } from "../console/ConsoleUi.jsx";
 
-// Temporary admin screen, matching the rest of the app: minimal inline styling,
-// enough to manage users and areas without seed scripts. A teammate builds the
-// real UI later.
+// Admin in the supervisor console (styles/console.css): users, areas and
+// forms. The sidebar opens it at one of two views, "people" (users and areas)
+// or "forms".
 //
 // Drawn only for admins — a choice about what to RENDER. What keeps anyone else
 // out is the server: every /api/admin route checks the role in the verified
@@ -31,6 +32,25 @@ const ROLE_LABELS = {
 };
 
 const ROLES = Object.keys(ROLE_LABELS);
+
+const ROLE_CHIP = {
+  field_worker: "chip chip--plain",
+  supervisor: "chip chip--plain chip--duplicate",
+  admin: "chip chip--plain chip--accent",
+};
+
+const VIEW_HEADER = {
+  people: {
+    title: "Users & areas",
+    description:
+      "Who can sign in, their role and area, and the villages or wards records are filed under. Changes are made on the server straight away, so this needs a connection.",
+  },
+  forms: {
+    title: "Forms",
+    description:
+      "Each change to a form is a new version. Records keep the version they were captured with, so old records stay readable and editable after a form changes. Needs a connection.",
+  },
+};
 
 // Which form or card an action came from, so its outcome is drawn there.
 const NEW_USER = "user:new";
@@ -60,11 +80,7 @@ function Notice({ notice, source }) {
 
   if (!shown) return null;
   return (
-    <p
-      ref={ref}
-      role={shown.tone === "warn" ? "alert" : "status"}
-      style={styles.notice(shown.tone)}
-    >
+    <p ref={ref} role={shown.tone === "warn" ? "alert" : "status"} className={`notice notice--${shown.tone}`}>
       {shown.text}
     </p>
   );
@@ -76,7 +92,7 @@ function Notice({ notice, source }) {
 
 function AreaSelect({ areas, value, onChange, disabled }) {
   return (
-    <select style={styles.field} value={value} onChange={onChange} disabled={disabled}>
+    <select value={value} onChange={onChange} disabled={disabled}>
       <option value="">Choose an area…</option>
       {areas.map((area) => (
         <option key={area.id} value={area.id}>
@@ -110,57 +126,66 @@ function CreateUserForm({ areas, busy, notice, onCreate }) {
   }
 
   return (
-    <form style={styles.form} onSubmit={handleSubmit}>
-      <strong>Add a user</strong>
-      <label style={styles.label}>
-        Full name
-        <input style={styles.field} value={form.fullName} onChange={set("fullName")} required />
-      </label>
-      <label style={styles.label}>
-        Phone (their sign-in)
-        {/* autoComplete off: this is someone else's number. type="tel" alone
-            invites the browser to offer the admin's own. */}
-        <input
-          style={styles.field}
-          type="tel"
-          inputMode="numeric"
-          autoComplete="off"
-          value={form.phone}
-          onChange={set("phone")}
-          required
-        />
-      </label>
-      <label style={styles.label}>
-        Role
-        <select style={styles.field} value={form.role} onChange={set("role")}>
-          {ROLES.map((role) => (
-            <option key={role} value={role}>
-              {ROLE_LABELS[role]}
-            </option>
-          ))}
-        </select>
-      </label>
-      {isWorker && (
-        <label style={styles.label}>
-          Area
-          <AreaSelect areas={areas} value={form.areaId} onChange={set("areaId")} />
-        </label>
-      )}
-      <label style={styles.label}>
-        Initial password (at least 8 characters)
-        <input
-          style={styles.field}
-          type="password"
-          autoComplete="new-password"
-          value={form.password}
-          onChange={set("password")}
-          required
-        />
-      </label>
-      <button type="submit" disabled={busy}>
-        {busy ? "Saving…" : "Add user"}
-      </button>
-      <Notice notice={notice} source={NEW_USER} />
+    <form className="card" onSubmit={handleSubmit} aria-labelledby="admin-add-user">
+      <div className="card__header">
+        <h2 className="card__title" id="admin-add-user">
+          Add a user
+        </h2>
+      </div>
+      <div className="card__body">
+        <div className="form-grid">
+          <label className="form-field">
+            Full name
+            <input value={form.fullName} onChange={set("fullName")} required />
+          </label>
+          <label className="form-field">
+            Phone (their sign-in)
+            {/* autoComplete off: this is someone else's number. type="tel" alone
+                invites the browser to offer the admin's own. */}
+            <input
+              type="tel"
+              inputMode="numeric"
+              autoComplete="off"
+              value={form.phone}
+              onChange={set("phone")}
+              required
+            />
+          </label>
+          <label className="form-field">
+            Role
+            <select value={form.role} onChange={set("role")}>
+              {ROLES.map((role) => (
+                <option key={role} value={role}>
+                  {ROLE_LABELS[role]}
+                </option>
+              ))}
+            </select>
+          </label>
+          {isWorker && (
+            <label className="form-field">
+              Area
+              <AreaSelect areas={areas} value={form.areaId} onChange={set("areaId")} />
+            </label>
+          )}
+          <label className="form-field">
+            Initial password
+            <span className="form-field__hint">At least 8 characters</span>
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={form.password}
+              onChange={set("password")}
+              required
+            />
+          </label>
+        </div>
+        <div className="form-actions">
+          <button type="submit" className="btn btn--primary" disabled={busy}>
+            {busy ? "Saving…" : "Add user"}
+          </button>
+        </div>
+        <Notice notice={notice} source={NEW_USER} />
+      </div>
     </form>
   );
 }
@@ -197,36 +222,38 @@ function EditUserForm({ user, areas, isSelf, busy, onSave, onCancel }) {
 
   return (
     <form
-      style={styles.form}
+      className="stack"
       onSubmit={(event) => {
         event.preventDefault();
         onSave(changedFields(user, form));
       }}
     >
-      <label style={styles.label}>
-        Full name
-        <input style={styles.field} value={form.fullName} onChange={set("fullName")} required />
-      </label>
-      <label style={styles.label}>
-        Role
-        {/* The server refuses an admin demoting themselves; disabling it here
-            only saves them the round trip. */}
-        <select style={styles.field} value={form.role} onChange={set("role")} disabled={isSelf}>
-          {ROLES.map((role) => (
-            <option key={role} value={role}>
-              {ROLE_LABELS[role]}
-            </option>
-          ))}
-        </select>
-      </label>
-      {isWorker && (
-        <label style={styles.label}>
-          Area
-          <AreaSelect areas={areas} value={form.areaId} onChange={set("areaId")} />
+      <div className="form-grid">
+        <label className="form-field">
+          Full name
+          <input value={form.fullName} onChange={set("fullName")} required />
         </label>
-      )}
+        <label className="form-field">
+          Role
+          {/* The server refuses an admin demoting themselves; disabling it here
+              only saves them the round trip. */}
+          <select value={form.role} onChange={set("role")} disabled={isSelf}>
+            {ROLES.map((role) => (
+              <option key={role} value={role}>
+                {ROLE_LABELS[role]}
+              </option>
+            ))}
+          </select>
+        </label>
+        {isWorker && (
+          <label className="form-field">
+            Area
+            <AreaSelect areas={areas} value={form.areaId} onChange={set("areaId")} />
+          </label>
+        )}
+      </div>
       {movingArea && user.areaId && (
-        <p style={styles.notice("warn")}>
+        <p className="notice notice--warn">
           {/* The procedure, not just the consequence, because nothing on the
               phone cleans up after a reassignment yet. See "Reassigning a worker
               to another area" in docs/design/household-move.md. */}
@@ -235,11 +262,11 @@ function EditUserForm({ user, areas, isSelf, busy, onSave, onCancel }) {
           old-area households stay on their phone and unsent edits to them get stuck.
         </p>
       )}
-      <div style={styles.row}>
-        <button type="submit" disabled={busy}>
+      <div className="form-actions">
+        <button type="submit" className="btn btn--primary" disabled={busy}>
           {busy ? "Saving…" : "Save"}
         </button>
-        <button type="button" onClick={onCancel} disabled={busy}>
+        <button type="button" className="btn" onClick={onCancel} disabled={busy}>
           Cancel
         </button>
       </div>
@@ -251,32 +278,34 @@ function ResetPasswordForm({ busy, onReset, onCancel }) {
   const [password, setPassword] = useState("");
   return (
     <form
-      style={styles.form}
+      className="stack"
       onSubmit={(event) => {
         event.preventDefault();
         onReset(password);
       }}
     >
-      <label style={styles.label}>
-        New password (at least 8 characters)
-        <input
-          style={styles.field}
-          type="password"
-          autoComplete="new-password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          required
-        />
-      </label>
-      <p style={styles.muted}>
+      <div className="form-grid">
+        <label className="form-field">
+          New password
+          <span className="form-field__hint">At least 8 characters</span>
+          <input
+            type="password"
+            autoComplete="new-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+          />
+        </label>
+      </div>
+      <p className="muted">
         Every session they have is signed out. A phone they already signed in on still opens
         offline with the old password until they next sign in online.
       </p>
-      <div style={styles.row}>
-        <button type="submit" disabled={busy}>
+      <div className="form-actions">
+        <button type="submit" className="btn btn--primary" disabled={busy}>
           {busy ? "Saving…" : "Set password"}
         </button>
-        <button type="button" onClick={onCancel} disabled={busy}>
+        <button type="button" className="btn" onClick={onCancel} disabled={busy}>
           Cancel
         </button>
       </div>
@@ -284,10 +313,14 @@ function ResetPasswordForm({ busy, onReset, onCancel }) {
   );
 }
 
-function UserCard({ user, areas, isSelf, busy, notice, onUpdate, onResetPassword }) {
+const USER_COLUMNS = 7;
+
+/** One user: a row of the table, and the panel it opens below it. */
+function UserRows({ user, areas, isSelf, busy, notice, onUpdate, onResetPassword }) {
   // One panel open at a time: "edit", "password", "deactivate", or null.
   const [panel, setPanel] = useState(null);
   const close = () => setPanel(null);
+  const hasNotice = notice?.source === userSource(user.id);
 
   async function save(changes) {
     if (Object.keys(changes).length === 0) return close();
@@ -295,91 +328,107 @@ function UserCard({ user, areas, isSelf, busy, notice, onUpdate, onResetPassword
   }
 
   return (
-    <li style={{ ...styles.card, ...(user.isActive ? {} : styles.inactive) }}>
-      <strong>{user.fullName}</strong>
-      {isSelf && " (you)"}{" "}
-      <span style={styles.muted}>
-        {ROLE_LABELS[user.role] ?? user.role}
-        {user.role === "field_worker" && ` · ${user.areaName ?? "no area"}`} · {user.phone}
-      </span>
-      <br />
-      <span style={styles.muted}>
-        {user.isActive ? "Active" : "Inactive"} · last sign-in{" "}
-        {user.lastLoginAt ? shortTime(user.lastLoginAt) : "never"}
-      </span>
-
-      {panel === null && (
-        <div style={styles.row}>
-          <button onClick={() => setPanel("edit")} disabled={busy}>
-            Edit
-          </button>
-          <button onClick={() => setPanel("password")} disabled={busy}>
-            Reset password
-          </button>
-          {/* No deactivate on your own row: the server refuses it, and an admin
-              who could press it would be one tap from locking themselves out. */}
-          {!isSelf &&
-            (user.isActive ? (
-              <button onClick={() => setPanel("deactivate")} disabled={busy}>
-                Deactivate
-              </button>
-            ) : (
-              <button onClick={() => onUpdate(user, { isActive: true })} disabled={busy}>
-                Activate
-              </button>
-            ))}
-        </div>
-      )}
-
-      {panel === "edit" && (
-        <EditUserForm
-          user={user}
-          areas={areas}
-          isSelf={isSelf}
-          busy={busy}
-          onSave={save}
-          onCancel={close}
-        />
-      )}
-
-      {panel === "password" && (
-        <ResetPasswordForm
-          busy={busy}
-          onCancel={close}
-          onReset={async (password) => {
-            if (await onResetPassword(user, password)) close();
-          }}
-        />
-      )}
-
-      {panel === "deactivate" && (
-        // Inline rather than window.confirm(), for RemoveAccountPanel's reasons:
-        // a browser dialog cannot say what will happen, and is dismissed by reflex.
-        <div style={styles.confirm}>
-          <p style={{ margin: 0 }}>
-            Deactivate <strong>{user.fullName}</strong>? They are signed out of the server
-            and cannot sign in online or sync. A phone they already use still opens offline
-            for up to 7 days, but nothing captured on it will reach the server. Their records
-            stay.
-          </p>
-          <div style={styles.row}>
-            <button
-              onClick={async () => {
-                if (await onUpdate(user, { isActive: false })) close();
-              }}
-              disabled={busy}
-            >
-              {busy ? "Saving…" : "Deactivate"}
-            </button>
-            <button onClick={close} disabled={busy}>
-              Cancel
-            </button>
+    <Fragment>
+      <tr className={user.isActive ? undefined : "is-inactive"}>
+        <td>
+          <div className="cell-primary">
+            {user.fullName}
+            {isSelf && " (you)"}
           </div>
-        </div>
-      )}
+        </td>
+        <td>
+          <span className={ROLE_CHIP[user.role] ?? "chip chip--plain"}>{ROLE_LABELS[user.role] ?? user.role}</span>
+        </td>
+        <td>{user.role === "field_worker" ? (user.areaName ?? "no area") : "—"}</td>
+        <td className="nowrap">{user.phone}</td>
+        <td>
+          <span className={user.isActive ? "chip chip--approved" : "chip"}>{user.isActive ? "Active" : "Inactive"}</span>
+        </td>
+        <td className="nowrap">{user.lastLoginAt ? shortTime(user.lastLoginAt) : "never"}</td>
+        <td className="actions">
+          {panel === null && (
+            <div className="form-actions">
+              <button className="btn btn--sm" onClick={() => setPanel("edit")} disabled={busy}>
+                Edit
+              </button>
+              <button className="btn btn--sm" onClick={() => setPanel("password")} disabled={busy}>
+                Reset password
+              </button>
+              {/* No deactivate on your own row: the server refuses it, and an admin
+                  who could press it would be one tap from locking themselves out. */}
+              {!isSelf &&
+                (user.isActive ? (
+                  <button className="btn btn--sm btn--danger" onClick={() => setPanel("deactivate")} disabled={busy}>
+                    Deactivate
+                  </button>
+                ) : (
+                  <button className="btn btn--sm" onClick={() => onUpdate(user, { isActive: true })} disabled={busy}>
+                    Activate
+                  </button>
+                ))}
+            </div>
+          )}
+        </td>
+      </tr>
 
-      <Notice notice={notice} source={userSource(user.id)} />
-    </li>
+      {(panel !== null || hasNotice) && (
+        <tr className="row-panel">
+          <td colSpan={USER_COLUMNS}>
+            <div className="stack">
+              {panel === "edit" && (
+                <EditUserForm
+                  user={user}
+                  areas={areas}
+                  isSelf={isSelf}
+                  busy={busy}
+                  onSave={save}
+                  onCancel={close}
+                />
+              )}
+
+              {panel === "password" && (
+                <ResetPasswordForm
+                  busy={busy}
+                  onCancel={close}
+                  onReset={async (password) => {
+                    if (await onResetPassword(user, password)) close();
+                  }}
+                />
+              )}
+
+              {panel === "deactivate" && (
+                // Inline rather than window.confirm(), for RemoveAccountPanel's reasons:
+                // a browser dialog cannot say what will happen, and is dismissed by reflex.
+                <div className="confirm">
+                  <p>
+                    Deactivate <strong>{user.fullName}</strong>? They are signed out of the server
+                    and cannot sign in online or sync. A phone they already use still opens offline
+                    for up to 7 days, but nothing captured on it will reach the server. Their records
+                    stay.
+                  </p>
+                  <div className="form-actions">
+                    <button
+                      className="btn btn--danger-solid"
+                      onClick={async () => {
+                        if (await onUpdate(user, { isActive: false })) close();
+                      }}
+                      disabled={busy}
+                    >
+                      {busy ? "Saving…" : "Deactivate"}
+                    </button>
+                    <button className="btn" onClick={close} disabled={busy}>
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <Notice notice={notice} source={userSource(user.id)} />
+            </div>
+          </td>
+        </tr>
+      )}
+    </Fragment>
   );
 }
 
@@ -421,24 +470,46 @@ function UsersPanel({ users, areas, currentUserId, busy, notice, act }) {
   return (
     <>
       <CreateUserForm areas={areas} busy={busy} notice={notice} onCreate={onCreate} />
-      {users.length === 0 ? (
-        <p style={styles.muted}>No users yet.</p>
-      ) : (
-        <ul style={{ listStyle: "none", padding: 0 }}>
-          {users.map((user) => (
-            <UserCard
-              key={user.id}
-              user={user}
-              areas={areas}
-              isSelf={user.id === currentUserId}
-              busy={busy}
-              notice={notice}
-              onUpdate={onUpdate}
-              onResetPassword={onResetPassword}
-            />
-          ))}
-        </ul>
-      )}
+      <section className="card">
+        <div className="card__header">
+          <h2 className="card__title">Users</h2>
+        </div>
+        {users.length === 0 ? (
+          <StateMessage title="No users yet." />
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Role</th>
+                  <th>Area</th>
+                  <th>Phone</th>
+                  <th>Status</th>
+                  <th>Last sign-in</th>
+                  <th>
+                    <span className="visually-hidden">Actions</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {users.map((user) => (
+                  <UserRows
+                    key={user.id}
+                    user={user}
+                    areas={areas}
+                    isSelf={user.id === currentUserId}
+                    busy={busy}
+                    notice={notice}
+                    onUpdate={onUpdate}
+                    onResetPassword={onResetPassword}
+                  />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </>
   );
 }
@@ -459,32 +530,34 @@ function AreaMapBox({ area, busy, onSave, onClose }) {
   const [form, setForm] = useState(() => bboxToForm(area.bbox));
   return (
     <form
+      className="stack"
       onSubmit={async (event) => {
         event.preventDefault();
         if (await onSave(area, formToBbox(form))) onClose();
       }}
     >
-      <p style={styles.muted}>
+      <p className="muted">
         The map box: the corners of the area's offline map, in degrees. Keep it to the village or
         ward; a bigger box is a bigger download for every phone in the area. Leave all four empty to
         remove the box.
       </p>
-      {BBOX_FIELDS.map(({ key, label }) => (
-        <label key={key} style={styles.label}>
-          {label}
-          <input
-            style={styles.field}
-            inputMode="decimal"
-            value={form[key]}
-            onChange={(e) => setForm((current) => ({ ...current, [key]: e.target.value }))}
-          />
-        </label>
-      ))}
-      <div style={styles.row}>
-        <button type="submit" disabled={busy}>
+      <div className="form-grid">
+        {BBOX_FIELDS.map(({ key, label }) => (
+          <label key={key} className="form-field">
+            {label}
+            <input
+              inputMode="decimal"
+              value={form[key]}
+              onChange={(e) => setForm((current) => ({ ...current, [key]: e.target.value }))}
+            />
+          </label>
+        ))}
+      </div>
+      <div className="form-actions">
+        <button type="submit" className="btn btn--primary" disabled={busy}>
           {busy ? "Saving…" : "Save map box"}
         </button>
-        <button type="button" onClick={onClose} disabled={busy}>
+        <button type="button" className="btn" onClick={onClose} disabled={busy}>
           Cancel
         </button>
       </div>
@@ -498,64 +571,67 @@ function AreaCard({ area, busy, notice, onRename, onSetBbox }) {
   const command = mapPackCommand(area);
 
   return (
-    <li style={styles.card}>
-      {name === null ? (
-        <>
-          <strong>{area.name}</strong>{" "}
-          <span style={styles.muted}>
+    <li className="card">
+      <div className="card__header">
+        <div>
+          <h3 className="card__title">{area.name}</h3>
+          <p className="card__subtitle">
             {area.userCount} active {area.userCount === 1 ? "user" : "users"} ·{" "}
             {area.recordCount} {area.recordCount === 1 ? "household" : "households"}
-          </span>
-          <div style={styles.row}>
-            <button onClick={() => setName(area.name)} disabled={busy}>
-              Rename
-            </button>
-            <button onClick={() => setEditingBox(true)} disabled={busy || editingBox}>
-              {area.bbox ? "Change map box" : "Set map box"}
-            </button>
-          </div>
-          {editingBox ? (
-            <AreaMapBox area={area} busy={busy} onSave={onSetBbox} onClose={() => setEditingBox(false)} />
-          ) : command ? (
-            <p style={styles.muted}>
-              Map box: west {area.bbox.west}, south {area.bbox.south}, east {area.bbox.east}, north{" "}
-              {area.bbox.north}. To build its offline map, run this on the server machine from the
-              Setu folder:
-              <br />
-              <code style={{ overflowWrap: "anywhere" }}>{command}</code>
-            </p>
-          ) : (
-            <p style={styles.muted}>No map box: phones show this area's households on a blank grid.</p>
-          )}
-        </>
-      ) : (
-        <form
-          onSubmit={async (event) => {
-            event.preventDefault();
-            if (await onRename(area, name)) setName(null);
-          }}
-        >
-          <label style={styles.label}>
-            New name
-            <input
-              style={styles.field}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              required
-            />
-          </label>
-          <div style={styles.row}>
-            <button type="submit" disabled={busy}>
-              {busy ? "Saving…" : "Save"}
-            </button>
-            <button type="button" onClick={() => setName(null)} disabled={busy}>
-              Cancel
-            </button>
-          </div>
-        </form>
-      )}
+          </p>
+        </div>
+        <span className={area.bbox ? "chip chip--approved" : "chip"}>{area.bbox ? "Map box set" : "No map box"}</span>
+      </div>
 
-      <Notice notice={notice} source={areaSource(area.id)} />
+      <div className="card__body">
+        {name !== null ? (
+          <form
+            className="stack"
+            onSubmit={async (event) => {
+              event.preventDefault();
+              if (await onRename(area, name)) setName(null);
+            }}
+          >
+            <label className="form-field">
+              New name
+              <input value={name} onChange={(e) => setName(e.target.value)} required />
+            </label>
+            <div className="form-actions">
+              <button type="submit" className="btn btn--primary" disabled={busy}>
+                {busy ? "Saving…" : "Save"}
+              </button>
+              <button type="button" className="btn" onClick={() => setName(null)} disabled={busy}>
+                Cancel
+              </button>
+            </div>
+          </form>
+        ) : editingBox ? (
+          <AreaMapBox area={area} busy={busy} onSave={onSetBbox} onClose={() => setEditingBox(false)} />
+        ) : command ? (
+          <p className="muted">
+            Map box: west {area.bbox.west}, south {area.bbox.south}, east {area.bbox.east}, north{" "}
+            {area.bbox.north}. To build its offline map, run this on the server machine from the
+            Setu folder:
+            <br />
+            <code>{command}</code>
+          </p>
+        ) : (
+          <p className="muted">No map box: phones show this area's households on a blank grid.</p>
+        )}
+
+        <Notice notice={notice} source={areaSource(area.id)} />
+      </div>
+
+      {name === null && (
+        <div className="card__footer">
+          <button className="btn btn--sm" onClick={() => setName(area.name)} disabled={busy}>
+            Rename
+          </button>
+          <button className="btn btn--sm" onClick={() => setEditingBox(true)} disabled={busy || editingBox}>
+            {area.bbox ? "Change map box" : "Set map box"}
+          </button>
+        </div>
+      )}
     </li>
   );
 }
@@ -594,28 +670,38 @@ function AreasPanel({ areas, busy, notice, act }) {
 
   return (
     <>
-      <form style={styles.form} onSubmit={handleCreate}>
-        <label style={styles.label}>
-          New area (village or ward)
-          <input
-            style={styles.field}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            required
-          />
-        </label>
-        <button type="submit" disabled={busy}>
-          {busy ? "Saving…" : "Add area"}
-        </button>
-        <Notice notice={notice} source={NEW_AREA} />
+      <form className="card" onSubmit={handleCreate} aria-labelledby="admin-add-area">
+        <div className="card__header">
+          <div>
+            <h2 className="card__title" id="admin-add-area">
+              Add an area
+            </h2>
+            <p className="card__subtitle">
+              Areas cannot be deleted: users and households stay filed under the area they were in.
+            </p>
+          </div>
+        </div>
+        <div className="card__body">
+          <div className="form-grid">
+            <label className="form-field">
+              New area (village or ward)
+              <input value={name} onChange={(e) => setName(e.target.value)} required />
+            </label>
+            <div className="form-actions">
+              <button type="submit" className="btn btn--primary" disabled={busy}>
+                {busy ? "Saving…" : "Add area"}
+              </button>
+            </div>
+          </div>
+          <Notice notice={notice} source={NEW_AREA} />
+        </div>
       </form>
-      <p style={styles.muted}>
-        Areas cannot be deleted: users and households stay filed under the area they were in.
-      </p>
       {areas.length === 0 ? (
-        <p style={styles.muted}>No areas yet.</p>
+        <section className="card">
+          <StateMessage title="No areas yet." />
+        </section>
       ) : (
-        <ul style={{ listStyle: "none", padding: 0 }}>
+        <ul className="list-reset card-grid">
           {areas.map((area) => (
             <AreaCard
               key={area.id}
@@ -641,7 +727,8 @@ function AreasPanel({ areas, busy, notice, act }) {
  * every list away with it and coming back starts from a fresh read. Nothing
  * stale is ever drawn under a form that would act on it.
  */
-function AdminPanels({ currentUserId }) {
+function AdminPanels({ currentUserId, view }) {
+  // Users or areas, within the "people" view.
   const [tab, setTab] = useState("users");
   const [data, setData] = useState(null); // { users, areas } | null
   const [loadError, setLoadError] = useState(null);
@@ -652,6 +739,13 @@ function AdminPanels({ currentUserId }) {
   // server holds rather than a local guess at the result.
   const [reloadToken, setReloadToken] = useState(0);
   const reload = useCallback(() => setReloadToken((token) => token + 1), []);
+
+  // A message belongs to the view it was made on, as to a tab (switchTab).
+  const [shownView, setShownView] = useState(view);
+  if (view !== shownView) {
+    setShownView(view);
+    setNotice(null);
+  }
 
   // State is set only from the promise callbacks, never in the effect body.
   useEffect(() => {
@@ -697,16 +791,33 @@ function AdminPanels({ currentUserId }) {
 
   if (loadError) {
     return (
-      <>
-        <p style={styles.notice("warn")}>
+      <section className="card">
+        <StateMessage
+          tone="error"
+          title="Admin could not be loaded."
+          action={
+            <button className="btn" onClick={reload}>
+              Try again
+            </button>
+          }
+        >
           {loadError instanceof NetworkError ? OFFLINE_MESSAGE : describe(loadError)}
-        </p>
-        <button onClick={reload}>Try again</button>
-      </>
+        </StateMessage>
+      </section>
     );
   }
 
-  if (!data) return <p style={styles.muted}>Loading…</p>;
+  if (!data) {
+    return (
+      <section className="card">
+        <StateMessage tone="loading" title="Loading users and areas…" />
+      </section>
+    );
+  }
+
+  // The forms view reads its own list and has its own Refresh, so a
+  // half-built draft is not thrown away by reloading users.
+  if (view === "forms") return <FormsPanel />;
 
   // A message belongs to the tab it was made on. Kept across a switch, it would
   // reappear beside a card the admin is no longer looking at.
@@ -717,23 +828,29 @@ function AdminPanels({ currentUserId }) {
 
   return (
     <>
-      <div style={styles.tabs}>
-        <button onClick={() => switchTab("users")} disabled={tab === "users"}>
-          Users ({data.users.length})
-        </button>
-        <button onClick={() => switchTab("areas")} disabled={tab === "areas"}>
-          Areas ({data.areas.length})
-        </button>
-        <button onClick={() => switchTab("forms")} disabled={tab === "forms"}>
-          Forms
-        </button>
-        {/* The forms tab reads its own list and has its own Refresh, so a
-            half-built draft is not thrown away by reloading users. */}
-        {tab !== "forms" && (
-          <button onClick={reload} disabled={busy}>
-            Refresh
+      <div className="toolbar">
+        <div className="segmented" role="group" aria-label="Users or areas">
+          <button
+            className="segmented__tab"
+            aria-pressed={tab === "users"}
+            onClick={() => switchTab("users")}
+            disabled={tab === "users"}
+          >
+            Users ({data.users.length})
           </button>
-        )}
+          <button
+            className="segmented__tab"
+            aria-pressed={tab === "areas"}
+            onClick={() => switchTab("areas")}
+            disabled={tab === "areas"}
+          >
+            Areas ({data.areas.length})
+          </button>
+        </div>
+        <button className="btn" onClick={reload} disabled={busy}>
+          <Icon name="refresh" className="btn__icon" />
+          Refresh
+        </button>
       </div>
 
       {tab === "users" && (
@@ -746,32 +863,32 @@ function AdminPanels({ currentUserId }) {
           act={act}
         />
       )}
-      {tab === "areas" && (
-        <AreasPanel areas={data.areas} busy={busy} notice={notice} act={act} />
-      )}
-      {tab === "forms" && <FormsPanel />}
+      {tab === "areas" && <AreasPanel areas={data.areas} busy={busy} notice={notice} act={act} />}
     </>
   );
 }
 
-export default function AdminScreen({ currentUserId, online }) {
+/**
+ * @param {object} props
+ * @param {string} props.currentUserId
+ * @param {boolean} props.online
+ * @param {"people"|"forms"} [props.view]  which part of admin the sidebar opened
+ */
+export default function AdminScreen({ currentUserId, online, view = "people" }) {
+  const header = VIEW_HEADER[view];
   return (
-    <div style={styles.section}>
-      <h2>Admin</h2>
-      <p style={styles.muted}>
-        {/* Said up front, as the conflict screen does: this is one of the two
-            places in the app that do not work offline. */}
-        Users, areas and forms. Changes are made on the server straight away, so this
-        needs a connection.
-      </p>
+    <div className="page">
+      {/* Said up front, as the conflict screen does: this is one of the places
+          in the app that do not work offline. */}
+      <PageHeader title={header.title} description={header.description} onlineOnly />
       {/* navigator.onLine is trusted only in this direction. "Offline" means no
           network interface at all, so there is no point drawing forms. "Online"
           proves nothing, which is why AdminPanels also shows the offline message
           when a request cannot reach the server. */}
       {online ? (
-        <AdminPanels currentUserId={currentUserId} />
+        <AdminPanels currentUserId={currentUserId} view={view} />
       ) : (
-        <p style={styles.notice("warn")}>{OFFLINE_MESSAGE}</p>
+        <StateMessage tone="offline" title={OFFLINE_MESSAGE} />
       )}
     </div>
   );

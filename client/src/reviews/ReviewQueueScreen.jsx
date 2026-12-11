@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useState } from "react";
 import { ApiError, NetworkError, NotAuthenticatedError } from "../lib/api.js";
 import { shortTime } from "../lib/time.js";
 import { describeFields, findDefinition, summarise } from "../forms/formRules.js";
@@ -9,6 +9,7 @@ import { getRecordForReview, listReviewQueue, submitReview } from "./reviewServi
 import RevealField from "../masking/RevealField.jsx";
 import { withdrawConsent } from "../masking/revealService.js";
 import { WITHDRAWAL_REASON, withdrawalReasonProblem } from "../consent/consentRules.js";
+import { Icon, PageHeader, StateMessage } from "../console/ConsoleUi.jsx";
 import {
   MAX_REMARKS_LENGTH,
   REVIEW_DECISION,
@@ -16,9 +17,8 @@ import {
   remarksProblem,
 } from "./reviewRules.js";
 
-// Temporary review screen, matching the rest of the app: minimal inline
-// styling, enough to prove the decision path works end to end. A teammate
-// builds the real UI later.
+// The review queue in the supervisor console (styles/console.css): a table of
+// records, and one record at a time beside the decision about it.
 //
 // ONLINE-ONLY, and says so: a review is a decision about one version of a
 // record, taken against the record as the server holds it now (see
@@ -49,52 +49,16 @@ const DECISION_LABEL = {
   [REVIEW_DECISION.REJECTED]: "Rejected",
 };
 
-const styles = {
-  section: { marginTop: "2rem", borderTop: "1px solid #ddd", paddingTop: "1rem" },
-  muted: { color: "#666", fontSize: 14 },
-  tabs: { display: "flex", gap: "0.5rem", margin: "0.5rem 0", flexWrap: "wrap" },
-  card: {
-    border: "1px solid #ddd",
-    borderRadius: 4,
-    padding: "0.75rem",
-    marginBottom: "0.75rem",
-  },
-  notice: (tone) => ({
-    padding: "0.5rem 0.75rem",
-    borderRadius: 4,
-    fontSize: 14,
-    border: `1px solid ${tone === "warn" ? "#b45309" : "#15803d"}`,
-    background: tone === "warn" ? "#fffbeb" : "#f0fdf4",
-    color: "#111",
-  }),
-  answers: {
-    display: "grid",
-    gridTemplateColumns: "10rem 1fr",
-    gap: "0.25rem 0.75rem",
-    fontSize: 13,
-    margin: "0.5rem 0",
-    padding: "0.5rem",
-    background: "#fafafa",
-    border: "1px solid #eee",
-    color: "#111",
-    textAlign: "left",
-  },
-  // pre-wrap keeps the reviewer's line breaks; anywhere stops one long word
-  // from pushing the page sideways on a phone.
-  remarks: {
-    whiteSpace: "pre-wrap",
-    overflowWrap: "anywhere",
-    margin: "0.25rem 0",
-    padding: "0.4rem 0.6rem",
-    borderLeft: "3px solid #ccc",
-    fontSize: 14,
-    textAlign: "left",
-  },
-  rejected: { borderLeftColor: "#b91c1c" },
-  textarea: { display: "block", width: "100%", boxSizing: "border-box", marginTop: 4, fontSize: 14 },
-  over: { color: "#b91c1c" },
-  history: { listStyle: "none", padding: 0, margin: "0.25rem 0" },
+const STATUS_CHIP = {
+  pending: { tone: "pending", label: "Pending review" },
+  [REVIEW_DECISION.APPROVED]: { tone: "approved", label: "Approved" },
+  [REVIEW_DECISION.REJECTED]: { tone: "rejected", label: "Rejected" },
 };
+
+function StatusChip({ status }) {
+  const chip = STATUS_CHIP[status] ?? { tone: "pending", label: status };
+  return <span className={`chip chip--${chip.tone}`}>{chip.label}</span>;
+}
 
 // UUIDs are unreadable at full length and a supervisor only ever needs to tell
 // two of them apart, never to retype one.
@@ -141,7 +105,7 @@ function ReviewNote({ review, lead, currentVersion }) {
   const isReject = review.decision === REVIEW_DECISION.REJECTED;
   return (
     <div>
-      <span style={styles.muted}>
+      <span className="muted">
         {lead ? `${lead} ` : ""}
         <strong>{DECISION_LABEL[review.decision] ?? review.decision}</strong> (version{" "}
         {review.recordVersion}
@@ -151,45 +115,56 @@ function ReviewNote({ review, lead, currentVersion }) {
         ) by {review.reviewedByName ?? "a reviewer no longer listed"},{" "}
         {shortTime(review.reviewedAt)} (server time)
       </span>
-      {review.remarks && (
-        <p style={{ ...styles.remarks, ...(isReject ? styles.rejected : {}) }}>{review.remarks}</p>
-      )}
+      {review.remarks && <p className={isReject ? "remarks remarks--rejected" : "remarks"}>{review.remarks}</p>}
     </div>
   );
 }
 
-function QueueCard({ item, catalog, onOpen }) {
+function QueueRow({ item, catalog, onOpen }) {
   const definition = findDefinition(catalog, item.formType, item.formVersion);
   return (
-    <li style={styles.card}>
-      <strong>{summarise(item.payload, definition)}</strong>{" "}
-      <span style={styles.muted}>
-        {item.areaName ?? "no area"} · record {recordName(item.shortCode, item.recordId)} · version {item.version}
-      </span>
-      <div style={styles.muted}>
-        Captured by {item.createdByName} · last change by {item.updatedByName ?? "not recorded"},{" "}
-        {shortTime(item.updatedAt)}
-      </div>
+    <tr>
+      <td>
+        <span className="code">{recordName(item.shortCode, item.recordId)}</span>
+      </td>
+      <td>
+        <div className="cell-primary">{summarise(item.payload, definition)}</div>
+        <div className="cell-meta">
+          Captured by {item.createdByName} · last change by {item.updatedByName ?? "not recorded"},{" "}
+          {shortTime(item.updatedAt)}
+        </div>
+      </td>
+      <td>{item.areaName ?? "no area"}</td>
+      <td className="num">{item.version}</td>
+      <td>
+        <div className="chip-row">
+          {item.review ? (
+            <StatusChip status={item.review.decision} />
+          ) : (
+            <span className="chip chip--pending">{item.lastReview ? "Changed since review" : "Pending review"}</span>
+          )}
+          {item.hasOpenConflict && <span className="chip chip--conflict">Open conflict</span>}
+        </div>
 
-      {item.review && <ReviewNote review={item.review} />}
+        {item.review && <ReviewNote review={item.review} />}
 
-      {/* On the Pending tab, a record that has been reviewed before came back
-          because it was changed since. What it was sent back for is the first
-          thing the supervisor needs to check the fix against. */}
-      {!item.review && item.lastReview && (
-        <ReviewNote review={item.lastReview} lead="Changed since it was" currentVersion={item.version} />
-      )}
+        {/* On the Pending tab, a record that has been reviewed before came back
+            because it was changed since. What it was sent back for is the first
+            thing the supervisor needs to check the fix against. */}
+        {!item.review && item.lastReview && (
+          <ReviewNote review={item.lastReview} lead="Changed since it was" currentVersion={item.version} />
+        )}
 
-      {item.hasOpenConflict && (
-        <p style={styles.notice("warn")}>
-          Open conflict: resolve it under Conflicts before reviewing this record.
-        </p>
-      )}
-
-      <p style={{ marginBottom: 0 }}>
-        <button onClick={() => onOpen(item.recordId)}>Open</button>
-      </p>
-    </li>
+        {item.hasOpenConflict && (
+          <p className="cell-meta">Resolve it under Conflicts before reviewing this record.</p>
+        )}
+      </td>
+      <td className="actions">
+        <button className="btn btn--sm" onClick={() => onOpen(item.recordId)}>
+          Open
+        </button>
+      </td>
+    </tr>
   );
 }
 
@@ -197,7 +172,7 @@ function QueueCard({ item, catalog, onOpen }) {
 function ConsentLine({ record }) {
   if (record.consentWithdrawnAt) {
     return (
-      <p style={styles.notice("warn")}>
+      <p className="notice notice--warn">
         The household withdrew consent ({shortTime(record.consentWithdrawnAt)}, server time). Its
         answers were erased here, in conflicts, duplicate flags and review remarks, and are
         removed from every phone at its next sync.
@@ -205,9 +180,9 @@ function ConsentLine({ record }) {
     );
   }
   const consent = record.consent;
-  if (!consent) return null;
+  if (!consent) return <p className="muted">No consent recorded: this record&apos;s form version did not ask for it.</p>;
   return (
-    <p style={styles.muted}>
+    <p className="muted">
       Consent given ({consent.method}) on form v{consent.formVersion}, {consent.capturedAt.slice(0, 10)}{" "}
       by the phone&apos;s clock.
     </p>
@@ -244,46 +219,43 @@ function WithdrawConsent({ record, busy, onWithdrawn, setBusy }) {
 
   if (!open) {
     return (
-      <p>
-        <button type="button" onClick={() => setOpen(true)} disabled={busy}>
+      <div>
+        <button type="button" className="btn btn--danger btn--sm" onClick={() => setOpen(true)} disabled={busy}>
           Withdraw consent…
         </button>
-      </p>
+      </div>
     );
   }
   return (
-    <div style={{ ...styles.notice("warn"), margin: "0.75rem 0" }}>
-      <p style={{ marginTop: 0 }}>
+    <div className="confirm">
+      <p>
         <strong>Withdraw this household&apos;s consent?</strong> Its answers are erased on the
         server: this record, any conflict copies, duplicate flags that name it, and review
         remarks. Every phone deletes its copy at its next sync, including edits not yet sent.
         The record&apos;s code and the fact that consent was given and withdrawn are kept. This
         cannot be undone.
       </p>
-      <label style={{ display: "block", fontSize: 14, textAlign: "left" }}>
-        Reason ({WITHDRAWAL_REASON.min}–{WITHDRAWAL_REASON.max} characters, kept in the consent
-        log). Do not write the household&apos;s details here.
-        <textarea
-          style={styles.textarea}
-          rows={2}
-          value={reason}
-          onChange={(event) => setReason(event.target.value)}
-          disabled={busy}
-        />
+      <label className="form-field">
+        Reason
+        <span className="form-field__hint">
+          {WITHDRAWAL_REASON.min}–{WITHDRAWAL_REASON.max} characters, kept in the consent log. Do
+          not write the household&apos;s details here.
+        </span>
+        <textarea rows={2} value={reason} onChange={(event) => setReason(event.target.value)} disabled={busy} />
       </label>
       {error && (
-        <p role="alert" style={{ ...styles.over, fontSize: 14 }}>
+        <p role="alert" className="field-error">
           {error}
         </p>
       )}
-      <p style={{ marginBottom: 0 }}>
-        <button type="button" onClick={submit} disabled={busy || problem !== null}>
+      <div className="form-actions">
+        <button type="button" className="btn btn--danger-solid" onClick={submit} disabled={busy || problem !== null}>
           Withdraw consent and erase
-        </button>{" "}
-        <button type="button" onClick={() => setOpen(false)} disabled={busy}>
+        </button>
+        <button type="button" className="btn" onClick={() => setOpen(false)} disabled={busy}>
           Cancel
         </button>
-      </p>
+      </div>
     </div>
   );
 }
@@ -304,6 +276,7 @@ function RecordReview({ recordId, catalog, onClose }) {
   const [remarks, setRemarks] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState(null); // { tone, text } | null
+  const countId = useId();
 
   // State is set from the promise callbacks, never in the effect body.
   useEffect(() => {
@@ -371,29 +344,29 @@ function RecordReview({ recordId, catalog, onClose }) {
   }
 
   const back = (
-    <button onClick={() => onClose(null)} disabled={busy}>
-      Back to the queue
+    <button className="btn btn--ghost" onClick={() => onClose(null)} disabled={busy}>
+      ← Back to the queue
     </button>
   );
 
   if (loadError) {
     return (
-      <div>
-        {back}
-        {notice && <p style={styles.notice(notice.tone)}>{notice.text}</p>}
-        <p style={styles.notice("warn")}>
+      <div className="stack">
+        <div className="toolbar">{back}</div>
+        {notice && <p className={`notice notice--${notice.tone}`}>{notice.text}</p>}
+        <StateMessage tone="error" title="This record could not be opened.">
           {loadError instanceof ApiError && loadError.status === 404
             ? "That record is no longer in your organisation's register."
             : describe(loadError)}
-        </p>
+        </StateMessage>
       </div>
     );
   }
   if (!data) {
     return (
-      <div>
-        {back}
-        <p style={styles.muted}>Loading…</p>
+      <div className="stack">
+        <div className="toolbar">{back}</div>
+        <StateMessage tone="loading" title="Loading the record…" />
       </div>
     );
   }
@@ -409,137 +382,180 @@ function RecordReview({ recordId, catalog, onClose }) {
   const frozen = busy || loading;
 
   return (
-    <div>
-      {back}{" "}
-      <button onClick={reload} disabled={frozen}>
-        {loading ? "Loading…" : "Reload"}
-      </button>
+    <div className="stack stack--lg">
+      <div className="toolbar">
+        {back}
+        <button className="btn" onClick={reload} disabled={frozen}>
+          <Icon name="refresh" className="btn__icon" />
+          {loading ? "Loading…" : "Reload"}
+        </button>
+      </div>
 
       {notice && (
-        <p role={notice.tone === "warn" ? "alert" : "status"} style={styles.notice(notice.tone)}>
+        <p role={notice.tone === "warn" ? "alert" : "status"} className={`notice notice--${notice.tone}`}>
           {notice.text}
         </p>
       )}
 
-      <h3 style={{ marginBottom: 0 }}>{summarise(record.payload, definition)}</h3>
-      <p style={styles.muted}>
-        {record.areaName ?? "no area"} · record {recordName(record.shortCode, record.id)} · {record.formType} form v
-        {record.formVersion} · <strong>version {record.version}</strong>
-        <br />
-        Captured by {record.createdByName}, {shortTime(record.createdAt)} · last change by{" "}
-        {record.updatedByName ?? "not recorded"}, {shortTime(record.updatedAt)} (server time)
-      </p>
+      <div className="review-layout">
+        <div className="stack stack--lg">
+          <section className="card">
+            <div className="card__header">
+              <div>
+                <h2 className="card__title">{summarise(record.payload, definition)}</h2>
+                <p className="card__subtitle">
+                  <span className="code">{recordName(record.shortCode, record.id)}</span> ·{" "}
+                  {record.areaName ?? "no area"} · {record.formType} form v{record.formVersion} ·{" "}
+                  <strong>version {record.version}</strong>
+                </p>
+                <p className="card__subtitle">
+                  Captured by {record.createdByName}, {shortTime(record.createdAt)} · last change by{" "}
+                  {record.updatedByName ?? "not recorded"}, {shortTime(record.updatedAt)} (server time)
+                </p>
+              </div>
+              <StatusChip status={status} />
+            </div>
 
-      {review ? (
-        <ReviewNote review={review} lead="This version is" />
-      ) : (
-        <p style={styles.muted}>
-          {status === "pending" && history.length > 0
-            ? "Changed since its last review — this version has not been reviewed."
-            : "Not reviewed yet."}
-        </p>
-      )}
+            {rows.length === 0 ? (
+              <StateMessage title="No answers." />
+            ) : (
+              <div className="kv">
+                {rows.map(({ key, label, field }) => (
+                  <Fragment key={key}>
+                    <span className="kv__label">{label}</span>
+                    <span>
+                      {masked.has(key) ? (
+                        <RevealField
+                          recordId={record.id}
+                          fieldKey={key}
+                          field={field}
+                          value={record.payload?.[key] ?? null}
+                        />
+                      ) : (
+                        <AnswerValue field={field} value={record.payload?.[key] ?? null} recordId={record.id} />
+                      )}
+                    </span>
+                  </Fragment>
+                ))}
+              </div>
+            )}
+          </section>
 
-      <div style={styles.answers}>
-        {rows.length === 0 ? (
-          <span style={styles.muted}>No answers.</span>
-        ) : (
-          rows.map(({ key, label, field }) => (
-            <Fragment key={key}>
-              <span style={styles.muted}>{label}</span>
-              <span>
-                {masked.has(key) ? (
-                  <RevealField
-                    recordId={record.id}
-                    fieldKey={key}
-                    field={field}
-                    value={record.payload?.[key] ?? null}
-                  />
-                ) : (
-                  <AnswerValue field={field} value={record.payload?.[key] ?? null} recordId={record.id} />
-                )}
-              </span>
-            </Fragment>
-          ))
-        )}
-      </div>
-
-      <ConsentLine record={record} />
-
-      {withdrawn ? null : deleted ? (
-        <p style={styles.notice("warn")}>
-          This record was deleted ({shortTime(record.deletedAt)}). There is nothing to review.
-        </p>
-      ) : record.hasOpenConflict ? (
-        <p style={styles.notice("warn")}>
-          This record has an open conflict. Resolve it under Conflicts first: a review now would
-          be about a version that the resolution may replace.
-        </p>
-      ) : null}
-
-      {!blocked && (
-        <div>
-          <label style={{ display: "block", fontSize: 14, textAlign: "left" }}>
-            Remarks — required to reject, optional to approve. The field workers in this area
-            see them exactly as written.
-            <textarea
-              style={styles.textarea}
-              rows={4}
-              value={remarks}
-              onChange={(e) => setRemarks(e.target.value)}
-              disabled={frozen}
-            />
-          </label>
-          <span style={length > MAX_REMARKS_LENGTH ? styles.over : styles.muted}>
-            {length} / {MAX_REMARKS_LENGTH}
-          </span>
-          <p>
-            <button
-              onClick={() => decide(REVIEW_DECISION.APPROVED)}
-              disabled={frozen || remarksProblem(REVIEW_DECISION.APPROVED, remarks) !== null}
-            >
-              Approve version {record.version}
-            </button>{" "}
-            <button
-              onClick={() => decide(REVIEW_DECISION.REJECTED)}
-              disabled={frozen || remarksProblem(REVIEW_DECISION.REJECTED, remarks) !== null}
-            >
-              Reject and send back
-            </button>
-          </p>
+          {history.length > 0 && (
+            <section className="card">
+              <div className="card__header">
+                <h2 className="card__title">Review history</h2>
+              </div>
+              <div className="card__body">
+                <ul className="list-reset history">
+                  {history.map((entry) => (
+                    <li key={entry.id}>
+                      <ReviewNote review={entry} currentVersion={record.version} />
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </section>
+          )}
         </div>
-      )}
 
-      {!withdrawn && (
-        <WithdrawConsent
-          record={record}
-          busy={frozen}
-          setBusy={setBusy}
-          onWithdrawn={(answer) =>
-            onClose({
-              tone: "ok",
-              text: answer
-                ? `Consent withdrawn for record ${recordName(record.shortCode, record.id)}. Its answers are erased on the server${
-                    answer.conflictsClosed > 0 ? `, ${answer.conflictsClosed} open conflict closed` : ""
-                  }; phones delete their copies at their next sync.`
-                : "Consent for this record had already been withdrawn.",
-            })
-          }
-        />
-      )}
+        <aside className="review-layout__aside" aria-label="Decision">
+          <section className="card">
+            <div className="card__header">
+              <h2 className="card__title">Decision</h2>
+            </div>
+            <div className="card__body">
+              {review ? (
+                <ReviewNote review={review} lead="This version is" />
+              ) : (
+                <p className="muted">
+                  {status === "pending" && history.length > 0
+                    ? "Changed since its last review — this version has not been reviewed."
+                    : "Not reviewed yet."}
+                </p>
+              )}
 
-      {history.length > 0 && (
-        <>
-          <h4 style={{ marginBottom: 0 }}>Review history</h4>
-          <ul style={styles.history}>
-            {history.map((entry) => (
-              <li key={entry.id} style={{ marginBottom: "0.5rem" }}>
-                <ReviewNote review={entry} currentVersion={record.version} />
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
+              {withdrawn ? null : deleted ? (
+                <p className="notice notice--warn">
+                  This record was deleted ({shortTime(record.deletedAt)}). There is nothing to review.
+                </p>
+              ) : record.hasOpenConflict ? (
+                <p className="notice notice--warn">
+                  This record has an open conflict. Resolve it under Conflicts first: a review now would
+                  be about a version that the resolution may replace.
+                </p>
+              ) : null}
+
+              {!blocked && (
+                <>
+                  <label className="form-field">
+                    Remarks
+                    <span className="form-field__hint">
+                      Required to reject, optional to approve. The field workers in this area see them
+                      exactly as written.
+                    </span>
+                    <textarea
+                      rows={5}
+                      value={remarks}
+                      onChange={(e) => setRemarks(e.target.value)}
+                      disabled={frozen}
+                      aria-describedby={countId}
+                    />
+                  </label>
+                  <p
+                    id={countId}
+                    className={length > MAX_REMARKS_LENGTH ? "char-count char-count--over" : "char-count"}
+                  >
+                    {length} / {MAX_REMARKS_LENGTH} characters
+                  </p>
+                  <div className="decision-actions">
+                    <button
+                      className="btn btn--primary"
+                      onClick={() => decide(REVIEW_DECISION.APPROVED)}
+                      disabled={frozen || remarksProblem(REVIEW_DECISION.APPROVED, remarks) !== null}
+                    >
+                      Approve version {record.version}
+                    </button>
+                    <button
+                      className="btn btn--danger"
+                      onClick={() => decide(REVIEW_DECISION.REJECTED)}
+                      disabled={frozen || remarksProblem(REVIEW_DECISION.REJECTED, remarks) !== null}
+                    >
+                      Reject and send back
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </section>
+
+          <section className="card">
+            <div className="card__header">
+              <h2 className="card__title">Household consent</h2>
+            </div>
+            <div className="card__body">
+              <ConsentLine record={record} />
+              {!withdrawn && (
+                <WithdrawConsent
+                  record={record}
+                  busy={frozen}
+                  setBusy={setBusy}
+                  onWithdrawn={(answer) =>
+                    onClose({
+                      tone: "ok",
+                      text: answer
+                        ? `Consent withdrawn for record ${recordName(record.shortCode, record.id)}. Its answers are erased on the server${
+                            answer.conflictsClosed > 0 ? `, ${answer.conflictsClosed} open conflict closed` : ""
+                          }; phones delete their copies at their next sync.`
+                        : "Consent for this record had already been withdrawn.",
+                    })
+                  }
+                />
+              )}
+            </div>
+          </section>
+        </aside>
+      </div>
     </div>
   );
 }
@@ -620,67 +636,103 @@ function ReviewPanels() {
   }
 
   return (
-    <>
-      <div style={styles.tabs}>
-        {TABS.map((tab) => (
-          <button key={tab.status} onClick={() => reload(tab.status)} disabled={status === tab.status}>
-            {tab.label}
-          </button>
-        ))}
-        <button onClick={() => reload()} disabled={loading}>
+    <div className="stack">
+      <div className="toolbar">
+        <div className="segmented" role="group" aria-label="Review status">
+          {TABS.map((tab) => (
+            <button
+              key={tab.status}
+              className="segmented__tab"
+              aria-pressed={status === tab.status}
+              onClick={() => reload(tab.status)}
+              disabled={status === tab.status}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        <button className="btn" onClick={() => reload()} disabled={loading}>
+          <Icon name="refresh" className="btn__icon" />
           {loading ? "Loading…" : "Refresh"}
         </button>
       </div>
 
-      {error && <p style={styles.notice("warn")}>{error}</p>}
+      {error && items.length > 0 && <p className="notice notice--warn">{error}</p>}
       {result && (
-        <p role={result.tone === "warn" ? "alert" : "status"} style={styles.notice(result.tone)}>
+        <p role={result.tone === "warn" ? "alert" : "status"} className={`notice notice--${result.tone}`}>
           {result.text}
         </p>
       )}
 
-      {loading && items.length === 0 ? (
-        <p style={styles.muted}>Loading…</p>
-      ) : items.length === 0 ? (
-        <p style={styles.muted}>
-          {status === "pending"
-            ? "Nothing waiting for review."
-            : status === "approved"
-              ? "No approved records."
-              : "No records sent back."}
-        </p>
-      ) : (
-        <ul style={{ listStyle: "none", padding: 0 }}>
-          {items.map((item) => (
-            <QueueCard key={item.recordId} item={item} catalog={catalog} onOpen={setOpenId} />
-          ))}
-        </ul>
-      )}
+      <section className="card">
+        {loading && items.length === 0 ? (
+          <StateMessage tone="loading" title="Loading the queue…" />
+        ) : error && items.length === 0 ? (
+          <StateMessage tone="error" title="The queue could not be loaded.">
+            {error}
+          </StateMessage>
+        ) : items.length === 0 ? (
+          <StateMessage
+            title={
+              status === "pending"
+                ? "Nothing waiting for review."
+                : status === "approved"
+                  ? "No approved records."
+                  : "No records sent back."
+            }
+          >
+            {status === "pending" ? "Records appear here when a field worker's change reaches the server." : null}
+          </StateMessage>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Record</th>
+                  <th>Household</th>
+                  <th>Area</th>
+                  <th className="num">Version</th>
+                  <th>Review</th>
+                  <th>
+                    <span className="visually-hidden">Actions</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((item) => (
+                  <QueueRow key={item.recordId} item={item} catalog={catalog} onOpen={setOpenId} />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       {page.hasMore && (
-        <button onClick={loadMore} disabled={loading}>
-          Load more
-        </button>
+        <div>
+          <button className="btn" onClick={loadMore} disabled={loading}>
+            Load more
+          </button>
+        </div>
       )}
-    </>
+    </div>
   );
 }
 
 export default function ReviewQueueScreen({ online }) {
   return (
-    <div style={styles.section}>
-      <h2>Reviews</h2>
-      <p style={styles.muted}>
-        {/* Said up front, like Conflicts and Dashboard: one of the places in the
-            app that do not work offline. */}
-        Approve captured records, or send them back with remarks. A decision is about the version
-        you read; if the record changes, it comes back here. This screen needs a connection —
-        a review is a server-side decision and cannot be queued offline.
-      </p>
+    <div className="page">
+      <PageHeader
+        title="Review queue"
+        onlineOnly
+        // Said up front, like Conflicts and Dashboard: one of the places in the
+        // app that do not work offline.
+        description="Approve captured records, or send them back with remarks. A decision is about the version you read; if the record changes, it comes back here. This screen needs a connection — a review is a server-side decision and cannot be queued offline."
+      />
       {/* navigator.onLine is trusted only in this direction: "offline" means no
           network interface at all. Online proves nothing, so a failed request
           says so as well. */}
-      {online ? <ReviewPanels /> : <p style={styles.notice("warn")}>{OFFLINE_MESSAGE}</p>}
+      {online ? <ReviewPanels /> : <StateMessage tone="offline" title={OFFLINE_MESSAGE} />}
     </div>
   );
 }

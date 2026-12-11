@@ -5,7 +5,7 @@ import {
   ReviewStatusChart,
   VisitsDueChart,
 } from "./charts.jsx";
-import { useChartTheme } from "./chartTheme.js";
+import { THEMES } from "./chartTheme.js";
 import ReportView from "./ReportView.jsx";
 import { getAnalytics } from "./analyticsService.js";
 import {
@@ -22,6 +22,7 @@ import {
   rangeLabel,
 } from "./reportRules.js";
 import { zonedShort } from "../dashboardFormat.js";
+import { StateMessage } from "../../console/ConsoleUi.jsx";
 
 // The dashboard's charts and its printable report: the ONE module the
 // dashboard loads lazily (DashboardScreen.jsx). Everything that imports
@@ -33,144 +34,131 @@ import { zonedShort } from "../dashboardFormat.js";
 // Online-only, like the rest of the dashboard. It is mounted only inside
 // DashboardPanels, which only exists while the browser reports a connection.
 
-const styles = {
-  row: { display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap", margin: "0.5rem 0" },
-  label: { fontSize: 14, display: "inline-flex", gap: "0.35rem", alignItems: "center" },
-  muted: { color: "var(--text)", fontSize: 13, textAlign: "left" },
-  warn: {
-    padding: "0.5rem 0.75rem",
-    borderRadius: 4,
-    fontSize: 14,
-    border: "1px solid #b45309",
-    background: "#fffbeb",
-    color: "#111",
-    textAlign: "left",
-  },
-  figure: { margin: "1rem 0", textAlign: "left" },
-  caption: { fontWeight: 600, color: "var(--text-h)", fontSize: 15, marginBottom: 4 },
-  sub: { fontSize: 13, color: "var(--text)", marginBottom: 6 },
-  tiles: { display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: "0.5rem", margin: "0.5rem 0" },
-  tile: { border: "1px solid var(--border)", borderRadius: 4, padding: "0.5rem 0.75rem", textAlign: "left" },
-  tileValue: { fontSize: 22, fontWeight: 600, color: "var(--text-h)", lineHeight: 1.2 },
-  details: { fontSize: 13, marginTop: 4 },
-  table: { borderCollapse: "collapse", fontSize: 13, width: "100%", marginTop: 4 },
-  cell: { textAlign: "left", padding: "0.2rem 0.4rem", borderBottom: "1px solid var(--border)" },
-  num: { textAlign: "right", fontVariantNumeric: "tabular-nums" },
-};
-
 /** The same numbers as a chart, for anyone who would rather read them. */
 function DataTable({ columns, rows }) {
   return (
-    <details style={styles.details}>
+    <details>
       <summary>Show as table</summary>
-      <table style={styles.table}>
-        <thead>
-          <tr>
-            {columns.map((column, i) => (
-              <th key={column} style={{ ...styles.cell, ...(i > 0 ? styles.num : null) }}>
-                {column}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row[0]}>
-              {row.map((value, i) => (
-                <td key={i} style={{ ...styles.cell, ...(i > 0 ? styles.num : null) }}>
-                  {value}
-                </td>
+      <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              {columns.map((column, i) => (
+                <th key={column} className={i > 0 ? "num" : undefined}>
+                  {column}
+                </th>
               ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row[0]}>
+                {row.map((value, i) => (
+                  <td key={i} className={i > 0 ? "num" : undefined}>
+                    {value}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </details>
   );
 }
 
+/** One chart in a titled card, with its numbers as a table below it. */
 function Figure({ title, sub, children, table }) {
   return (
-    <figure style={styles.figure}>
-      <figcaption>
-        <div style={styles.caption}>{title}</div>
-        {sub && <div style={styles.sub}>{sub}</div>}
+    <figure className="card chart-card">
+      <figcaption className="card__header">
+        <div>
+          <div className="card__title">{title}</div>
+          {sub && <div className="card__subtitle">{sub}</div>}
+        </div>
       </figcaption>
-      {children}
-      {table}
+      <div className="card__body">
+        {children}
+        {table}
+      </div>
     </figure>
   );
 }
 
+// The console is drawn light whatever the device's scheme (styles/console.css),
+// so the charts are too.
+const theme = THEMES.light;
+
 function Charts({ data }) {
-  const theme = useChartTheme();
   const { captured, visitsDue } = data;
   return (
     <>
-      <div style={styles.tiles}>
-        <div style={styles.tile}>
-          <div style={styles.tileValue}>{captured.total}</div>
-          <div style={{ fontSize: 13 }}>Captured in range</div>
+      <div className="kpi-grid">
+        <div className="kpi kpi--accent">
+          <span className="kpi__label">Captured in range</span>
+          <span className="kpi__value">{captured.total}</span>
         </div>
-        <div style={styles.tile}>
-          <div style={styles.tileValue}>{data.openConflicts}</div>
-          <div style={{ fontSize: 13 }}>Open conflicts now</div>
+        <div className="kpi kpi--conflict">
+          <span className="kpi__label">Open conflicts now</span>
+          <span className="kpi__value">{data.openConflicts}</span>
         </div>
       </div>
 
-      <Figure
-        title="Records captured per day"
-        sub={`Live records by the day they were first captured, ${data.utcOffset}.`}
-        table={
-          <DataTable
-            columns={["Day", "Captured"]}
-            rows={captured.perDay.map((day) => [longDay(day.date), day.count])}
-          />
-        }
-      >
-        <CapturedPerDayChart perDay={captured.perDay} theme={theme} />
-      </Figure>
+      <div className="chart-grid">
+        <Figure
+          title="Records captured per day"
+          sub={`Live records by the day they were first captured, ${data.utcOffset}.`}
+          table={
+            <DataTable
+              columns={["Day", "Captured"]}
+              rows={captured.perDay.map((day) => [longDay(day.date), day.count])}
+            />
+          }
+        >
+          <CapturedPerDayChart perDay={captured.perDay} theme={theme} />
+        </Figure>
 
-      <Figure
-        title="Records captured per area"
-        table={
-          <DataTable
-            columns={["Area", "Captured", "Approved", "Rejected", "Awaiting review"]}
-            rows={captured.perArea.map((area) => [
-              area.name,
-              area.count,
-              area.reviews.approved,
-              area.reviews.rejected,
-              area.reviews.pending,
-            ])}
-          />
-        }
-      >
-        <CapturedPerAreaChart perArea={captured.perArea} theme={theme} />
-      </Figure>
+        <Figure
+          title="Records captured per area"
+          table={
+            <DataTable
+              columns={["Area", "Captured", "Approved", "Rejected", "Awaiting review"]}
+              rows={captured.perArea.map((area) => [
+                area.name,
+                area.count,
+                area.reviews.approved,
+                area.reviews.rejected,
+                area.reviews.pending,
+              ])}
+            />
+          }
+        >
+          <CapturedPerAreaChart perArea={captured.perArea} theme={theme} />
+        </Figure>
 
-      <Figure
-        title="Review status of records captured"
-        sub="The review of each record's current version; edited since review counts as awaiting."
-        table={
-          <DataTable
-            columns={["Status", "Records"]}
-            rows={REVIEW_BARS.map(({ key, label }) => [label, captured.reviewStatus[key]])}
-          />
-        }
-      >
-        <ReviewStatusChart reviewStatus={captured.reviewStatus} theme={theme} />
-      </Figure>
+        <Figure
+          title="Review status of records captured"
+          sub="The review of each record's current version; edited since review counts as awaiting."
+          table={
+            <DataTable
+              columns={["Status", "Records"]}
+              rows={REVIEW_BARS.map(({ key, label }) => [label, captured.reviewStatus[key]])}
+            />
+          }
+        >
+          <ReviewStatusChart reviewStatus={captured.reviewStatus} theme={theme} />
+        </Figure>
 
-      <Figure
-        title="Visits due now"
-        sub={`Follow-up dates of live records, seen from ${longDay(data.today)}. Not limited to the date range.`}
-        table={
-          <DataTable columns={["When", "Visits"]} rows={VISIT_BARS.map(({ key, label }) => [label, visitsDue[key]])} />
-        }
-      >
-        <VisitsDueChart visitsDue={visitsDue} theme={theme} />
-      </Figure>
+        <Figure
+          title="Visits due now"
+          sub={`Follow-up dates of live records, seen from ${longDay(data.today)}. Not limited to the date range.`}
+          table={
+            <DataTable columns={["When", "Visits"]} rows={VISIT_BARS.map(({ key, label }) => [label, visitsDue[key]])} />
+          }
+        >
+          <VisitsDueChart visitsDue={visitsDue} theme={theme} />
+        </Figure>
+      </div>
     </>
   );
 }
@@ -232,80 +220,94 @@ export default function AnalyticsSection({ dashboard, describeError }) {
   }
 
   return (
-    <>
-      {/* One row above everything it filters, date range first. */}
-      <div style={styles.row} role="group" aria-label="Chart filters">
-        <label style={styles.label}>
-          Dates
-          <select value={preset} onChange={(e) => choosePreset(e.target.value)}>
-            {RANGE_PRESETS.map((option) => (
-              <option key={option.id} value={option.id}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        {preset === "custom" && (
-          <>
-            <input
-              type="date"
-              aria-label="From"
-              value={custom.from}
-              max={today}
-              onChange={(e) => setCustom((current) => ({ ...current, from: e.target.value }))}
-            />
-            <input
-              type="date"
-              aria-label="To"
-              value={custom.to}
-              max={today}
-              onChange={(e) => setCustom((current) => ({ ...current, to: e.target.value }))}
-            />
-          </>
+    <section className="stack stack--lg" aria-label="Charts">
+      <div className="card">
+        <div className="card__header">
+          <div>
+            <h2 className="card__title">Activity</h2>
+            <p className="card__subtitle">
+              {loaded && !rangeError && !error
+                ? `Captured ${rangeLabel(loaded.data.range.from, loaded.data.range.to)}, ${areaLabel(loaded.data.area)}. As of ${zonedShort(loaded.data.asOf)} (${loaded.data.timeZone}).`
+                : "Records captured in a date range, by day, area and review status."}
+            </p>
+          </div>
+          {/* One row above everything it filters, date range first. */}
+          <div className="toolbar__group" role="group" aria-label="Chart filters">
+            <label className="form-field form-field--inline">
+              Dates
+              <select value={preset} onChange={(e) => choosePreset(e.target.value)}>
+                {RANGE_PRESETS.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {preset === "custom" && (
+              <>
+                <input
+                  type="date"
+                  aria-label="From"
+                  value={custom.from}
+                  max={today}
+                  onChange={(e) => setCustom((current) => ({ ...current, from: e.target.value }))}
+                />
+                <input
+                  type="date"
+                  aria-label="To"
+                  value={custom.to}
+                  max={today}
+                  onChange={(e) => setCustom((current) => ({ ...current, to: e.target.value }))}
+                />
+              </>
+            )}
+            <label className="form-field form-field--inline">
+              Area
+              <select value={areaValue} onChange={(e) => setAreaChoice(e.target.value)}>
+                <option value={ALL_AREAS_VALUE}>All areas</option>
+                {areaOptions.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              className="btn btn--primary"
+              onClick={() => setReport({ from, to, areaValue })}
+              disabled={rangeError !== null}
+            >
+              Download PDF
+            </button>
+          </div>
+        </div>
+
+        {(rangeError || error) && (
+          <div className="card__body">
+            {rangeError && (
+              <p role="alert" className="notice notice--warn">
+                {rangeError}
+              </p>
+            )}
+            {error && (
+              <p role="alert" className="notice notice--warn">
+                {describeError(error)}
+              </p>
+            )}
+          </div>
         )}
-        <label style={styles.label}>
-          Area
-          <select value={areaValue} onChange={(e) => setAreaChoice(e.target.value)}>
-            <option value={ALL_AREAS_VALUE}>All areas</option>
-            {areaOptions.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button onClick={() => setReport({ from, to, areaValue })} disabled={rangeError !== null}>
-          Download PDF
-        </button>
       </div>
 
-      {rangeError && (
-        <p role="alert" style={styles.warn}>
-          {rangeError}
-        </p>
-      )}
-      {error && (
-        <p role="alert" style={styles.warn}>
-          {describeError(error)}
-        </p>
-      )}
-
       {loaded && !rangeError && !error && (
-        <>
-          <p style={styles.muted}>
-            Captured {rangeLabel(loaded.data.range.from, loaded.data.range.to)}, {areaLabel(loaded.data.area)}. As of{" "}
-            {zonedShort(loaded.data.asOf)} ({loaded.data.timeZone}).
-          </p>
-          {/* Refetch keeps the frame: the previous charts stay, dimmed, until
-              the new numbers arrive, so the page does not jump. */}
-          <div style={{ opacity: loading ? 0.5 : 1, transition: "opacity 120ms" }} aria-busy={loading}>
-            <Charts data={loaded.data} />
-          </div>
-        </>
+        // Refetch keeps the frame: the previous charts stay, dimmed, until
+        // the new numbers arrive, so the page does not jump.
+        <div className={loading ? "stack stack--lg is-refreshing" : "stack stack--lg"} aria-busy={loading}>
+          <Charts data={loaded.data} />
+        </div>
       )}
-      {!loaded && loading && <p style={styles.muted}>Loading charts…</p>}
+      {!loaded && loading && <StateMessage tone="loading" title="Loading charts…" />}
 
       {report && <ReportView request={report} describeError={describeError} onClose={closeReport} />}
-    </>
+    </section>
   );
 }
